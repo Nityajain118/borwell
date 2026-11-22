@@ -573,8 +573,22 @@ export const billingApi = {
       }
       return ok(rec)
     }
-    const { data: inv, error } = await supabase.from('invoices').insert(invoiceData).select().single()
-    if (error) throw error
+    const { data: inv, error } = await supabase.from('invoices').insert({
+      job_id:           invoiceData.job_id,
+      customer_id:      invoiceData.customer_id,
+      vehicle_id:       invoiceData.vehicle_id      || null,
+      invoice_date:     invoiceData.invoice_date,
+      total_depth_ft:   invoiceData.total_depth_ft  ?? null,
+      rate_per_foot:    invoiceData.rate_per_foot    ?? null,
+      basic_amount:     invoiceData.basic_amount,
+      additional_total: invoiceData.additional_total ?? 0,
+      discount:         invoiceData.discount         ?? 0,
+      final_amount:     invoiceData.final_amount,
+      notes:            invoiceData.notes            || null,
+      line_items:       invoiceData.line_items       || null,
+      status:           invoiceData.status           || 'unpaid',
+    }).select().single()
+    if (error) throw new Error(error.message || 'Failed to create invoice')
     if (charges && charges.length > 0) {
       const chargeRows = charges.map(c => ({ ...c, invoice_id: inv.id }))
       const { error: ce } = await supabase.from('invoice_charges').insert(chargeRows)
