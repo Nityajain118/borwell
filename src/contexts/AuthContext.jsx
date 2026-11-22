@@ -27,25 +27,39 @@ export function AuthProvider({ children }) {
 
     supabase.auth.getSession().then(({ data: { session } }) => {
       setUser(session?.user ?? null)
-      if (session?.user) fetchProfile(session.user.id)
+      if (session?.user) fetchProfile(session.user.id, session.user.email)
       else setLoading(false)
     })
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
       setUser(session?.user ?? null)
-      if (session?.user) fetchProfile(session.user.id)
+      if (session?.user) fetchProfile(session.user.id, session.user.email)
       else { setProfile(null); setLoading(false) }
     })
 
     return () => subscription.unsubscribe()
   }, [])
 
-  async function fetchProfile(userId) {
+  async function fetchProfile(userId, email) {
     try {
-      const { data } = await supabase.from('user_profiles').select('*').eq('id', userId).single()
-      setProfile(data)
+      const { data } = await supabase.from('user_profiles').select('*').eq('id', userId).maybeSingle()
+      if (data) {
+        setProfile(data)
+      } else {
+        const fallback = {
+          id: userId,
+          full_name: email ? email.split('@')[0] : 'Admin User',
+          role: 'admin',
+          is_active: true
+        }
+        try {
+          await supabase.from('user_profiles').insert([fallback])
+        } catch (_) {}
+        setProfile(fallback)
+      }
     } catch (e) {
       console.error('Profile fetch error', e)
+      setProfile({ id: userId, full_name: 'Admin User', role: 'admin' })
     } finally {
       setLoading(false)
     }

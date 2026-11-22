@@ -80,12 +80,6 @@ export default function LoginPage() {
             </form>
           </CardContent>
         </Card>
-
-        <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-center space-y-1">
-          <p className="text-xs font-semibold text-blue-700">🧪 Demo Mode — Use these credentials:</p>
-          <p className="text-xs text-blue-600 font-mono">admin@borwell.com</p>
-          <p className="text-xs text-blue-600 font-mono">demo1234</p>
-        </div>
       </div>
     </div>
   )
