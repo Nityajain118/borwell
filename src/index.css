@@ -104,6 +104,22 @@
 .dark select { background-color: hsl(217.2 25% 18%); color: hsl(210 40% 95%); }
 .dark input[type="date"] { color-scheme: dark; }
 
+/* ── Mobile / PWA: prevent iOS auto-zoom on input focus ──────
+   iOS Safari zooms in when an input's computed font-size < 16px.
+   Setting font-size to 1rem (16px) on all form controls
+   is the accessibility-safe fix (no user-scalable=no needed). */
+@media screen and (max-width: 768px) {
+  input, select, textarea {
+    font-size: 16px !important;
+  }
+}
+
+/* Prevent horizontal overflow / layout shift on mobile */
+html, body {
+  overflow-x: hidden;
+  -webkit-text-size-adjust: 100%;
+}
+
 /* iPhone safe-area inset for bottom navigation */
 .safe-area-bottom {
   padding-bottom: env(safe-area-inset-bottom, 0px);

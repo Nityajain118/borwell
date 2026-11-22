@@ -192,7 +192,21 @@ export const jobsApi = {
       store.jobs.push(rec)
       return ok(rec)
     }
-    return supabase.from('borewell_jobs').insert(data).select().single()
+    return supabase.from('borewell_jobs').insert({
+      customer_id:     data.customer_id,
+      vehicle_id:      data.vehicle_id  || null,
+      driver_id:       data.driver_id   || null,
+      job_date:        data.job_date,
+      location:        data.location    || null,
+      village:         data.village     || null,
+      district:        data.district    || null,
+      status:          data.status      || 'pending',
+      notes:           data.notes       || null,
+      total_depth_ft:  data.total_depth_ft  ?? null,
+      water_depth_ft:  data.water_depth_ft  ?? null,
+      casing_depth_ft: data.casing_depth_ft ?? null,
+      water_found:     data.water_found     ?? null,
+    }).select().single()
   },
 
   update: (id, data) => {
