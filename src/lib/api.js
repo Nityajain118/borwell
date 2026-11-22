@@ -1,0 +1,731 @@
+import { supabase } from './supabase'
+import { store, mockDrivers } from './mockData'
+
+// Set to true when DEMO_MODE is active (matches AuthContext)
+const DEMO_MODE = false
+
+// Helper: simulate async Supabase-style response
+const ok  = (data) => Promise.resolve({ data, error: null })
+const err = (msg)  => Promise.resolve({ data: null, error: { message: msg } })
+
+function filterByDate(arr, field, from, to) {
+  return arr.filter(r => {
+    if (from && r[field] < from) return false
+    if (to   && r[field] > to  ) return false
+    return true
+  })
+}
+
+// Generate a padded job number
+function nextJobNumber() {
+  const nums = store.jobs
+    .map(j => parseInt((j.job_number || '').replace(/\D/g, ''), 10))
+    .filter(n => !isNaN(n))
+  const max = nums.length ? Math.max(...nums) : 0
+  return 'BW-2024-' + String(max + 1).padStart(4, '0')
+}
+
+// ── Customers ─────────────────────────────────────────────
+export const customersApi = {
+  getAll: () => DEMO_MODE
+    ? ok(store.customers.filter(c => c.is_active))
+    : supabase.from('customers').select('*').eq('is_active', true).order('name'),
+
+  getById: (id) => DEMO_MODE
+    ? ok(store.customers.find(c => c.id === id) || null)
+    : supabase.from('customers').select('*').eq('id', id).single(),
+
+  getSummary: () => DEMO_MODE
+    ? ok(store.getCustomerSummary())
+    : supabase.from('vw_customer_summary').select('*').order('name'),
+
+  getSummaryById: (id) => DEMO_MODE
+    ? ok(store.getCustomerSummary().find(c => c.id === id) || null)
+    : supabase.from('vw_customer_summary').select('*').eq('id', id).single(),
+
+  create: (data) => {
+    if (DEMO_MODE) {
+      const rec = { ...data, id: 'c_new_' + Date.now(), is_active: true, created_at: new Date().toISOString() }
+      store.customers.push(rec)
+      return ok(rec)
+    }
+    return supabase.from('customers').insert(data).select().single()
+  },
+
+  update: (id, data) => {
+    if (DEMO_MODE) {
+      const idx = store.customers.findIndex(c => c.id === id)
+      if (idx >= 0) Object.assign(store.customers[idx], data)
+      return ok(store.customers[idx] || { id, ...data })
+    }
+    return supabase.from('customers').update(data).eq('id', id).select().single()
+  },
+
+  deactivate: (id) => {
+    if (DEMO_MODE) {
+      const idx = store.customers.findIndex(c => c.id === id)
+      if (idx >= 0) store.customers[idx].is_active = false
+      return ok(null)
+    }
+    return supabase.from('customers').update({ is_active: false }).eq('id', id)
+  },
+}
+
+// ── Vehicles ───────────────────────────────────────────────
+export const vehiclesApi = {
+  getAll: () => DEMO_MODE
+    ? ok(store.vehicles.filter(v => v.is_active))
+    : supabase.from('vehicles').select('*').eq('is_active', true).order('name'),
+
+  getById: (id) => DEMO_MODE
+    ? ok(store.vehicles.find(v => v.id === id) || null)
+    : supabase.from('vehicles').select('*').eq('id', id).single(),
+
+  getSummary: () => DEMO_MODE
+    ? ok(store.getVehicleSummary())
+    : supabase.from('vw_vehicle_summary').select('*').order('name'),
+
+  getSummaryById: (id) => DEMO_MODE
+    ? ok(store.getVehicleSummary().find(v => v.id === id) || null)
+    : supabase.from('vw_vehicle_summary').select('*').eq('id', id).single(),
+
+  create: (data) => {
+    if (DEMO_MODE) {
+      // Unique reg_number check
+      if (store.vehicles.some(v => v.reg_number === data.reg_number)) {
+        return err('Vehicle with this registration number already exists')
+      }
+      const rec = { ...data, id: 'v_new_' + Date.now(), is_active: true }
+      store.vehicles.push(rec)
+      return ok(rec)
+    }
+    return supabase.from('vehicles').insert(data).select().single()
+  },
+
+  update: (id, data) => {
+    if (DEMO_MODE) {
+      const idx = store.vehicles.findIndex(v => v.id === id)
+      if (idx >= 0) Object.assign(store.vehicles[idx], data)
+      return ok(store.vehicles[idx] || { id, ...data })
+    }
+    return supabase.from('vehicles').update(data).eq('id', id).select().single()
+  },
+}
+
+// ── Drivers ────────────────────────────────────────────────
+export const driversApi = {
+  getAll: () => DEMO_MODE
+    ? ok([...mockDrivers])
+    : supabase.from('drivers').select('*, vehicles(name, reg_number)').eq('is_active', true).order('name'),
+
+  create: (data) => DEMO_MODE
+    ? ok({ ...data, id: 'd_new_' + Date.now() })
+    : supabase.from('drivers').insert(data).select().single(),
+
+  update: (id, data) => DEMO_MODE
+    ? ok({ id, ...data })
+    : supabase.from('drivers').update(data).eq('id', id).select().single(),
+}
+
+// ── Jobs ───────────────────────────────────────────────────
+export const jobsApi = {
+  getAll: (filters = {}) => {
+    if (DEMO_MODE) {
+      let data = [...store.jobs]
+      if (filters.status)      data = data.filter(j => j.status === filters.status)
+      if (filters.vehicle_id)  data = data.filter(j => j.vehicle_id === filters.vehicle_id)
+      if (filters.customer_id) data = data.filter(j => j.customer_id === filters.customer_id)
+      data = filterByDate(data, 'job_date', filters.from, filters.to)
+      // Sort newest first
+      data.sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
+      return ok(data)
+    }
+    let q = supabase.from('borewell_jobs')
+      .select('*, customers(name, mobile), vehicles(name, reg_number), drivers(name)')
+      .order('created_at', { ascending: false })
+    if (filters.status)      q = q.eq('status', filters.status)
+    if (filters.vehicle_id)  q = q.eq('vehicle_id', filters.vehicle_id)
+    if (filters.customer_id) q = q.eq('customer_id', filters.customer_id)
+    if (filters.from)        q = q.gte('job_date', filters.from)
+    if (filters.to)          q = q.lte('job_date', filters.to)
+    return q
+  },
+
+  getById: (id) => {
+    if (DEMO_MODE) {
+      const job = store.jobs.find(j => j.id === id)
+      if (!job) return ok(null)
+      const customer = store.customers.find(c => c.id === job.customer_id)
+      const vehicle  = store.vehicles.find(v => v.id === job.vehicle_id)
+      const drivers  = [
+        { id: 'd1', name: 'Raju Nayak',   mobile: '9111222333', vehicle_id: 'v1', license_number: 'GJ23 20190001', is_active: true, vehicles: { name: 'Drilling Rig 1', reg_number: 'GJ-23-AB-1234' } },
+        { id: 'd2', name: 'Sunil Parmar', mobile: '9222333444', vehicle_id: 'v2', license_number: 'GJ23 20210045', is_active: true, vehicles: { name: 'Drilling Rig 2', reg_number: 'GJ-23-CD-5678' } },
+        { id: 'd3', name: 'Kiran Bhatt',  mobile: '9333444555', vehicle_id: 'v3', license_number: 'GJ23 20220078', is_active: true, vehicles: { name: 'Support Truck',  reg_number: 'GJ-23-EF-9012' } },
+      ]
+      const driver   = drivers.find(d => d.id === job.driver_id)
+      return ok({ ...job, customers: customer, vehicles: vehicle, drivers: driver, job_pipe_usage: [] })
+    }
+    return supabase.from('borewell_jobs')
+      .select('*, customers(*), vehicles(*), drivers(*), job_pipe_usage(*, pipe_types(name, size, unit))')
+      .eq('id', id).single()
+  },
+
+  create: (data) => {
+    if (DEMO_MODE) {
+      const customer = store.customers.find(c => c.id === data.customer_id)
+      const vehicle  = store.vehicles.find(v => v.id === data.vehicle_id) || null
+      const drivers  = [
+        { id: 'd1', name: 'Raju Nayak',   vehicle_id: 'v1' },
+        { id: 'd2', name: 'Sunil Parmar', vehicle_id: 'v2' },
+        { id: 'd3', name: 'Kiran Bhatt',  vehicle_id: 'v3' },
+      ]
+      const driver = drivers.find(d => d.id === data.driver_id) || null
+      const rec = {
+        ...data,
+        id:         'j_new_' + Date.now(),
+        job_number: nextJobNumber(),
+        created_at: new Date().toISOString(),
+        customers:  customer ? { name: customer.name, mobile: customer.mobile } : null,
+        vehicles:   vehicle  ? { name: vehicle.name, reg_number: vehicle.reg_number } : null,
+        drivers:    driver   ? { name: driver.name } : null,
+      }
+      store.jobs.push(rec)
+      return ok(rec)
+    }
+    return supabase.from('borewell_jobs').insert(data).select().single()
+  },
+
+  update: (id, data) => {
+    if (DEMO_MODE) {
+      const idx = store.jobs.findIndex(j => j.id === id)
+      if (idx >= 0) {
+        // If vehicle_id is being updated, resolve nested vehicle object
+        if ('vehicle_id' in data) {
+          const vehicle = data.vehicle_id ? store.vehicles.find(v => v.id === data.vehicle_id) : null
+          data.vehicles = vehicle ? { name: vehicle.name, reg_number: vehicle.reg_number } : null
+        }
+        // If driver_id is being updated, resolve nested driver object
+        if ('driver_id' in data) {
+          const driversList = [
+            { id: 'd1', name: 'Raju Nayak'   },
+            { id: 'd2', name: 'Sunil Parmar' },
+            { id: 'd3', name: 'Kiran Bhatt'  },
+          ]
+          const driver = data.driver_id ? driversList.find(d => d.id === data.driver_id) : null
+          data.drivers = driver ? { name: driver.name } : null
+        }
+        Object.assign(store.jobs[idx], data)
+        return ok({ ...store.jobs[idx] })
+      }
+      return ok({ id, ...data })
+    }
+    return supabase.from('borewell_jobs').update(data).eq('id', id).select().single()
+  },
+
+  getByCustomer: (cid) => DEMO_MODE
+    ? ok(store.jobs.filter(j => j.customer_id === cid).sort((a, b) => new Date(b.job_date) - new Date(a.job_date)))
+    : supabase.from('borewell_jobs').select('*, vehicles(name, reg_number)').eq('customer_id', cid).order('job_date', { ascending: false }),
+
+  getByVehicle: (vid) => DEMO_MODE
+    ? ok(store.jobs.filter(j => j.vehicle_id === vid).sort((a, b) => new Date(b.job_date) - new Date(a.job_date)))
+    : supabase.from('borewell_jobs').select('*, customers(name, mobile)').eq('vehicle_id', vid).order('job_date', { ascending: false }),
+}
+
+// ── Fuel ───────────────────────────────────────────────────
+export const fuelApi = {
+  getEntries: (filters = {}) => {
+    if (DEMO_MODE) {
+      let data = [...store.fuelEntries]
+      if (filters.vehicle_id)  data = data.filter(f => f.vehicle_id === filters.vehicle_id)
+      if (filters.supplier_id) data = data.filter(f => f.supplier_id === filters.supplier_id)
+      data = filterByDate(data, 'entry_date', filters.from, filters.to)
+      data.sort((a, b) => new Date(b.entry_date) - new Date(a.entry_date))
+      return ok(data)
+    }
+    let q = supabase.from('fuel_entries')
+      .select('*, vehicles(name, reg_number), fuel_suppliers(name)')
+      .order('entry_date', { ascending: false })
+    if (filters.vehicle_id) q = q.eq('vehicle_id', filters.vehicle_id)
+    if (filters.from)       q = q.gte('entry_date', filters.from)
+    if (filters.to)         q = q.lte('entry_date', filters.to)
+    return q
+  },
+
+  createEntry: (data) => {
+    if (DEMO_MODE) {
+      const vehicle  = data.vehicle_id  ? store.vehicles.find(v => v.id === data.vehicle_id)         : null
+      const supplier = data.supplier_id ? store.fuelSuppliers.find(s => s.id === data.supplier_id)   : null
+      const qty      = Number(data.quantity_litres || data.litres || 0)
+      const rate     = Number(data.rate_per_litre || 0)
+      const total    = Number(data.total_amount)  || qty * rate
+      const rec = {
+        ...data,
+        id:              'fe_new_' + Date.now(),
+        quantity_litres: qty,
+        litres:          qty,
+        rate_per_litre:  rate,
+        total_amount:    total,
+        entry_date:      data.entry_date || new Date().toISOString().split('T')[0],
+        vehicles:        vehicle  ? { name: vehicle.name,   reg_number: vehicle.reg_number } : (data.vehicles || null),
+        fuel_suppliers:  supplier ? { name: supplier.name }                                  : null,
+      }
+      store.fuelEntries.push(rec)
+      return ok(rec)
+    }
+    return supabase.from('fuel_entries').insert(data).select().single()
+  },
+
+  updateEntry: (id, data) => {
+    if (DEMO_MODE) {
+      const idx = store.fuelEntries.findIndex(e => e.id === id)
+      if (idx >= 0) Object.assign(store.fuelEntries[idx], data)
+      return ok(store.fuelEntries[idx] || { id, ...data })
+    }
+    return supabase.from('fuel_entries').update(data).eq('id', id).select().single()
+  },
+
+  // Suppliers — always returns live-computed enriched data
+  getSuppliers: () => DEMO_MODE
+    ? ok(store.getSuppliersEnriched())
+    : supabase.from('vw_supplier_outstanding').select('*').order('name'),
+
+  getSupplierById: (id) => DEMO_MODE
+    ? ok(store.getSuppliersEnriched().find(s => s.id === id) || null)
+    : supabase.from('vw_supplier_outstanding').select('*').eq('id', id).single(),
+
+  createSupplier: (data) => {
+    if (DEMO_MODE) {
+      const rec = { ...data, id: 'fs_new_' + Date.now(), is_active: true }
+      store.fuelSuppliers.push(rec)
+      return ok({ ...rec, ...store.getSupplierSummary(rec.id) })
+    }
+    return supabase.from('fuel_suppliers').insert(data).select().single()
+  },
+
+  // Supplier ledger data: fuel entries (debits) + payments (credits) for one supplier
+  getSupplierLedgerData: (supplierId) => {
+    if (DEMO_MODE) {
+      const entries  = store.fuelEntries.filter(e => e.supplier_id === supplierId)
+        .sort((a, b) => new Date(a.entry_date) - new Date(b.entry_date))
+      const payments = store.supplierPayments.filter(p => p.supplier_id === supplierId)
+        .sort((a, b) => new Date(a.payment_date) - new Date(b.payment_date))
+      return ok({ entries, payments })
+    }
+    return Promise.all([
+      supabase.from('fuel_entries').select('*, vehicles(name, reg_number)').eq('supplier_id', supplierId).order('entry_date'),
+      supabase.from('fuel_supplier_payments').select('*').eq('supplier_id', supplierId).order('payment_date'),
+    ]).then(([e, p]) => {
+      if (e.error) return { data: null, error: e.error }
+      if (p.error) return { data: null, error: p.error }
+      return { data: { entries: e.data, payments: p.data }, error: null }
+    })
+  },
+
+  createSupplierPayment: (data) => {
+    if (DEMO_MODE) {
+      const rec = { ...data, id: 'sp_new_' + Date.now(), created_at: new Date().toISOString() }
+      store.supplierPayments.push(rec)
+      return ok(rec)
+    }
+    return supabase.from('fuel_supplier_payments').insert(data).select().single()
+  },
+
+  getSupplierPayments: (sid) => DEMO_MODE
+    ? ok(store.supplierPayments.filter(p => p.supplier_id === sid).sort((a, b) => new Date(b.payment_date) - new Date(a.payment_date)))
+    : supabase.from('fuel_supplier_payments').select('*').eq('supplier_id', sid).order('payment_date', { ascending: false }),
+}
+
+// ── Inventory ──────────────────────────────────────────────
+export const inventoryApi = {
+  getCategories: () => DEMO_MODE
+    ? ok(store.pipeCategories.filter(c => c.is_active))
+    : supabase.from('pipe_categories').select('*').eq('is_active', true).order('name'),
+
+  getPipeTypes: () => DEMO_MODE
+    ? ok(store.pipeTypes.filter(pt => pt.is_active))
+    : supabase.from('pipe_types').select('*, pipe_categories(name)').eq('is_active', true).order('name'),
+
+  getStockMaster: () => DEMO_MODE
+    ? ok(store.stockMaster)
+    : supabase.from('pipe_stock_master').select('*, pipe_types(name, size, unit, pipe_categories(name))'),
+
+  getStockByVehicle: (vid) => DEMO_MODE
+    ? ok(store.vehicleStock.filter(s => s.vehicle_id === vid))
+    : supabase.from('pipe_stock_vehicle').select('*, pipe_types(name, size, unit)').eq('vehicle_id', vid),
+
+  getAllVehicleStock: () => DEMO_MODE
+    ? ok(store.vehicleStock)
+    : supabase.from('pipe_stock_vehicle').select('*, pipe_types(name, size, unit), vehicles(name, reg_number)'),
+
+  getTransactions: (filters = {}) => {
+    if (DEMO_MODE) {
+      let data = [...store.pipeTransactions]
+      if (filters.pipe_type_id) data = data.filter(t => t.pipe_type_id === filters.pipe_type_id)
+      if (filters.vehicle_id)   data = data.filter(t => t.source_vehicle_id === filters.vehicle_id || t.dest_vehicle_id === filters.vehicle_id)
+      return ok(data.sort((a, b) => new Date(b.created_at) - new Date(a.created_at)))
+    }
+    let q = supabase.from('pipe_transactions')
+      .select('*, pipe_types(name, size), vehicles!pipe_transactions_source_vehicle_id_fkey(name), dest:vehicles!pipe_transactions_dest_vehicle_id_fkey(name)')
+      .order('created_at', { ascending: false })
+    if (filters.pipe_type_id) q = q.eq('pipe_type_id', filters.pipe_type_id)
+    if (filters.vehicle_id)   q = q.or(`source_vehicle_id.eq.${filters.vehicle_id},dest_vehicle_id.eq.${filters.vehicle_id}`)
+    return q
+  },
+
+  createCategory: (data) => {
+    if (DEMO_MODE) {
+      const rec = { ...data, id: 'pc_new_' + Date.now(), is_active: true }
+      store.pipeCategories.push(rec)
+      return ok(rec)
+    }
+    return supabase.from('pipe_categories').insert(data).select().single()
+  },
+
+  createPipeType: (data) => {
+    if (DEMO_MODE) {
+      const cat = store.pipeCategories.find(c => c.id === data.category_id)
+      const rec = { ...data, id: 'pt_new_' + Date.now(), is_active: true, pipe_categories: cat ? { name: cat.name } : null }
+      store.pipeTypes.push(rec)
+      // Also add a stock master entry with 0 stock
+      const smRec = { id: 'sm_new_' + Date.now(), pipe_type_id: rec.id, total_stock: 0, pipe_types: { name: rec.name, size: rec.size, unit: rec.unit, pipe_categories: cat ? { name: cat.name } : null } }
+      store.stockMaster.push(smRec)
+      return ok(rec)
+    }
+    return supabase.from('pipe_types').insert(data).select().single()
+  },
+
+  // Record a stock purchase/addition
+  createStockEntry: (data) => {
+    if (DEMO_MODE) {
+      const { pipe_type_id, quantity, vehicle_id, notes } = data
+      const pipeType = store.pipeTypes.find(pt => pt.id === pipe_type_id)
+      const vehicle  = vehicle_id ? store.vehicles.find(v => v.id === vehicle_id) : null
+      const qty = Number(quantity) || 0
+
+      // Update stockMaster
+      const smIdx = store.stockMaster.findIndex(sm => sm.pipe_type_id === pipe_type_id)
+      if (smIdx >= 0) {
+        store.stockMaster[smIdx].total_stock = (store.stockMaster[smIdx].total_stock || 0) + qty
+      }
+
+      // Update vehicleStock if vehicle specified
+      if (vehicle_id) {
+        const vsIdx = store.vehicleStock.findIndex(vs => vs.vehicle_id === vehicle_id && vs.pipe_type_id === pipe_type_id)
+        if (vsIdx >= 0) {
+          store.vehicleStock[vsIdx].quantity = (store.vehicleStock[vsIdx].quantity || 0) + qty
+        } else {
+          store.vehicleStock.push({
+            id: 'vs_new_' + Date.now(), vehicle_id, pipe_type_id, quantity: qty,
+            pipe_types: pipeType ? { name: pipeType.name, size: pipeType.size, unit: pipeType.unit } : null,
+            vehicles:   vehicle  ? { name: vehicle.name,  reg_number: vehicle.reg_number }           : null,
+          })
+        }
+      }
+
+      // Add transaction record
+      const tx = {
+        id: 'tx_new_' + Date.now(), pipe_type_id, transaction_type: 'purchase', quantity: qty,
+        source_vehicle_id: null, dest_vehicle_id: vehicle_id || null, notes: notes || '',
+        created_at: new Date().toISOString(),
+        pipe_types: pipeType ? { name: pipeType.name, size: pipeType.size } : null,
+        vehicles:   vehicle  ? { name: vehicle.name } : null,
+        dest: null,
+      }
+      store.pipeTransactions.push(tx)
+      return ok(tx)
+    }
+    return supabase.rpc('add_stock', data)
+  },
+
+  transferPipes: (fromVehicle, toVehicle, pipeTypeId, qty, userId, notes) => {
+    if (DEMO_MODE) {
+      const quantity = Number(qty) || 0
+      const pipeType = store.pipeTypes.find(pt => pt.id === pipeTypeId)
+      const fromV = fromVehicle ? store.vehicles.find(v => v.id === fromVehicle) : null
+      const toV   = toVehicle   ? store.vehicles.find(v => v.id === toVehicle)   : null
+
+      // Deduct from source
+      if (fromVehicle) {
+        const srcIdx = store.vehicleStock.findIndex(vs => vs.vehicle_id === fromVehicle && vs.pipe_type_id === pipeTypeId)
+        if (srcIdx >= 0) store.vehicleStock[srcIdx].quantity = Math.max(0, store.vehicleStock[srcIdx].quantity - quantity)
+      }
+      // Add to destination
+      if (toVehicle) {
+        const dstIdx = store.vehicleStock.findIndex(vs => vs.vehicle_id === toVehicle && vs.pipe_type_id === pipeTypeId)
+        if (dstIdx >= 0) {
+          store.vehicleStock[dstIdx].quantity = (store.vehicleStock[dstIdx].quantity || 0) + quantity
+        } else {
+          store.vehicleStock.push({
+            id: 'vs_new_' + Date.now(), vehicle_id: toVehicle, pipe_type_id: pipeTypeId, quantity,
+            pipe_types: pipeType ? { name: pipeType.name, size: pipeType.size, unit: pipeType.unit } : null,
+            vehicles:   toV      ? { name: toV.name, reg_number: toV.reg_number }                    : null,
+          })
+        }
+      }
+
+      // Record transaction
+      const tx = {
+        id: 'tx_new_' + Date.now(), pipe_type_id: pipeTypeId, transaction_type: 'transfer', quantity,
+        source_vehicle_id: fromVehicle, dest_vehicle_id: toVehicle, notes: notes || '',
+        created_at: new Date().toISOString(),
+        pipe_types: pipeType ? { name: pipeType.name, size: pipeType.size } : null,
+        vehicles:   fromV    ? { name: fromV.name } : null,
+        dest:       toV      ? { name: toV.name }   : null,
+      }
+      store.pipeTransactions.push(tx)
+      return ok({ success: true })
+    }
+    return supabase.rpc('transfer_pipes', { p_pipe_type_id: pipeTypeId, p_from_vehicle_id: fromVehicle, p_to_vehicle_id: toVehicle, p_quantity: qty, p_user_id: userId, p_notes: notes })
+  },
+}
+
+// ── Invoices ───────────────────────────────────────────────
+export const billingApi = {
+  getAll: (filters = {}) => {
+    if (DEMO_MODE) {
+      let data = [...store.invoices].map(inv => {
+        // Enrich each invoice with customer_name and customer_village from the customers store
+        const customer = store.customers.find(c => c.id === inv.customer_id)
+        return {
+          ...inv,
+          customer_name:    customer?.name    || inv.customers?.name    || '',
+          customer_village: customer?.village || '',
+          vehicle_name:     store.vehicles.find(v => v.id === inv.vehicle_id)?.name || inv.vehicles?.name || '',
+          total_depth_ft:   inv.total_depth_ft || inv.depth_feet || 0,
+          balance_due:      inv.outstanding ?? Math.max(0, Number(inv.final_amount) - Number(inv.amount_paid || 0)),
+        }
+      })
+      if (filters.status)      data = data.filter(i => i.status === filters.status)
+      if (filters.customer_id) data = data.filter(i => i.customer_id === filters.customer_id)
+      return ok(data)
+    }
+    let q = supabase.from('vw_invoice_summary').select('*').order('invoice_date', { ascending: false })
+    if (filters.status)      q = q.eq('status', filters.status)
+    if (filters.customer_id) q = q.eq('customer_id', filters.customer_id)
+    return q
+  },
+
+  getById: (id) => {
+    if (DEMO_MODE) {
+      const inv = store.invoices.find(i => i.id === id)
+      if (!inv) return ok(null)
+      const customer = store.customers.find(c => c.id === inv.customer_id)
+      const vehicle  = store.vehicles.find(v => v.id === inv.vehicle_id)
+      const job      = store.jobs.find(j => j.id === inv.job_id)
+      // Return stored extra charges; fall back to empty array for older invoices
+      return ok({ ...inv, customers: customer, vehicles: vehicle, borewell_jobs: job, invoice_charges: inv._charges || [] })
+    }
+    return supabase.from('invoices').select('*, customers(*), vehicles(*), borewell_jobs(*), invoice_charges(*)').eq('id', id).single()
+  },
+
+  create: async (invoiceData, charges) => {
+    if (DEMO_MODE) {
+      const nums = store.invoices.map(i => parseInt((i.invoice_number || '').replace(/\D/g, ''), 10)).filter(n => !isNaN(n))
+      const max  = nums.length ? Math.max(...nums) : 0
+      // Persist extra charges inside the record so getById can return them
+      const chargeRecs = (charges || []).map((c, i) => ({ ...c, id: 'ic_' + Date.now() + '_' + i }))
+      const rec  = {
+        ...invoiceData,
+        id: 'i_new_' + Date.now(),
+        invoice_number: 'INV-2024-' + String(max + 1).padStart(4, '0'),
+        _charges: chargeRecs,          // stored for DEMO getById
+      }
+      store.invoices.push(rec)
+      // Also update job status to invoice_generated if job is 'completed'
+      if (invoiceData.job_id) {
+        const jIdx = store.jobs.findIndex(j => j.id === invoiceData.job_id)
+        if (jIdx >= 0 && store.jobs[jIdx].status === 'completed') {
+          store.jobs[jIdx].status = 'invoice_generated'
+        }
+      }
+      return ok(rec)
+    }
+    const { data: inv, error } = await supabase.from('invoices').insert(invoiceData).select().single()
+    if (error) throw error
+    if (charges && charges.length > 0) {
+      const chargeRows = charges.map(c => ({ ...c, invoice_id: inv.id }))
+      const { error: ce } = await supabase.from('invoice_charges').insert(chargeRows)
+      if (ce) throw ce
+    }
+    return inv
+  },
+
+  getByCustomer: (cid) => DEMO_MODE
+    ? ok(store.invoices.filter(i => i.customer_id === cid))
+    : supabase.from('vw_invoice_summary').select('*').eq('customer_id', cid).order('invoice_date', { ascending: false }),
+
+  getByJob: (jid) => DEMO_MODE
+    ? ok(store.invoices.filter(i => i.job_id === jid))
+    : supabase.from('invoices').select('*, invoice_charges(*)').eq('job_id', jid),
+}
+
+// ── Customer Ledger ────────────────────────────────────────
+export const ledgerApi = {
+  getCustomerLedgerData: async (customerId) => {
+    if (DEMO_MODE) {
+      const invoices = store.invoices
+        .filter(i => i.customer_id === customerId)
+        .map(i => ({ ...i, borewell_jobs: store.jobs.find(j => j.id === i.job_id) || null }))
+      const payments = store.payments
+        .filter(p => p.customer_id === customerId)
+        .map(p => ({ ...p, invoices: store.invoices.find(i => i.id === p.invoice_id) || null }))
+      return { data: { invoices, payments }, error: null }
+    }
+    const [invRes, payRes] = await Promise.all([
+      supabase.from('invoices').select('*, borewell_jobs(job_number, location)').eq('customer_id', customerId).order('invoice_date'),
+      supabase.from('payments').select('*, invoices(invoice_number)').eq('customer_id', customerId).order('payment_date'),
+    ])
+    if (invRes.error) return { data: null, error: invRes.error }
+    if (payRes.error) return { data: null, error: payRes.error }
+    return { data: { invoices: invRes.data, payments: payRes.data }, error: null }
+  },
+}
+
+// ── Payments ───────────────────────────────────────────────
+export const paymentsApi = {
+  getAll: (filters = {}) => {
+    if (DEMO_MODE) {
+      let data = [...store.payments]
+      if (filters.customer_id) data = data.filter(p => p.customer_id === filters.customer_id)
+      if (filters.invoice_id)  data = data.filter(p => p.invoice_id  === filters.invoice_id)
+      data = filterByDate(data, 'payment_date', filters.from, filters.to)
+      return ok(data.sort((a, b) => new Date(b.payment_date) - new Date(a.payment_date)))
+    }
+    let q = supabase.from('payments')
+      .select('*, customers(name, mobile), invoices(invoice_number, final_amount)')
+      .order('payment_date', { ascending: false })
+    if (filters.customer_id) q = q.eq('customer_id', filters.customer_id)
+    if (filters.invoice_id)  q = q.eq('invoice_id', filters.invoice_id)
+    if (filters.from)        q = q.gte('payment_date', filters.from)
+    if (filters.to)          q = q.lte('payment_date', filters.to)
+    return q
+  },
+
+  create: (data) => {
+    if (DEMO_MODE) {
+      const customer = data.customer_id ? store.customers.find(c => c.id === data.customer_id) : null
+      const invoice  = data.invoice_id  ? store.invoices.find(i => i.id === data.invoice_id)   : null
+      const rec = {
+        ...data,
+        id: 'p_new_' + Date.now(),
+        payment_date: data.payment_date || new Date().toISOString().split('T')[0],
+        customers: customer ? { name: customer.name } : null,
+        invoices:  invoice  ? { invoice_number: invoice.invoice_number } : null,
+      }
+      store.payments.push(rec)
+      // If linked to an invoice, update amount_paid on that invoice
+      if (invoice) {
+        const invIdx = store.invoices.findIndex(i => i.id === invoice.id)
+        if (invIdx >= 0) {
+          const allPaid = store.payments.filter(p => p.invoice_id === invoice.id).reduce((s, p) => s + Number(p.amount), 0) + Number(data.amount)
+          store.invoices[invIdx].amount_paid = allPaid
+          store.invoices[invIdx].outstanding = Math.max(0, Number(store.invoices[invIdx].final_amount) - allPaid)
+          if (store.invoices[invIdx].outstanding === 0) store.invoices[invIdx].status = 'paid'
+          else store.invoices[invIdx].status = 'partially_paid'
+        }
+      }
+      return ok(rec)
+    }
+    return supabase.from('payments').insert(data).select().single()
+  },
+
+  getByCustomer: (cid) => DEMO_MODE
+    ? ok(store.payments.filter(p => p.customer_id === cid).sort((a, b) => new Date(b.payment_date) - new Date(a.payment_date)))
+    : supabase.from('payments').select('*, invoices(invoice_number)').eq('customer_id', cid).order('payment_date', { ascending: false }),
+}
+
+// ── Expenses ───────────────────────────────────────────────
+export const expensesApi = {
+  getAll: (filters = {}) => {
+    if (DEMO_MODE) {
+      let data = [...store.expenses]
+      if (filters.vehicle_id) data = data.filter(e => e.vehicle_id === filters.vehicle_id)
+      data = filterByDate(data, 'expense_date', filters.from, filters.to)
+      return ok(data.sort((a, b) => new Date(b.expense_date) - new Date(a.expense_date)))
+    }
+    let q = supabase.from('expenses')
+      .select('*, vehicles(name), expense_categories(name)')
+      .order('expense_date', { ascending: false })
+    if (filters.vehicle_id) q = q.eq('vehicle_id', filters.vehicle_id)
+    if (filters.from)       q = q.gte('expense_date', filters.from)
+    if (filters.to)         q = q.lte('expense_date', filters.to)
+    return q
+  },
+
+  create: (data) => {
+    if (DEMO_MODE) {
+      const vehicle  = data.vehicle_id   ? store.vehicles.find(v => v.id === data.vehicle_id) : null
+      const expCats  = [
+        { id: 'ec1', name: 'Vehicle Repair'   },
+        { id: 'ec2', name: 'Spare Parts'      },
+        { id: 'ec3', name: 'Labour / Wages'   },
+        { id: 'ec4', name: 'Office Expense'   },
+        { id: 'ec5', name: 'Miscellaneous'    },
+      ]
+      const category = data.category_id  ? expCats.find(c => c.id === data.category_id)       : null
+      const rec = {
+        ...data,
+        id: 'ex_new_' + Date.now(),
+        expense_date: data.expense_date || new Date().toISOString().split('T')[0],
+        vehicles:           vehicle  ? { name: vehicle.name }  : null,
+        expense_categories: category ? { name: category.name } : null,
+      }
+      store.expenses.push(rec)
+      return ok(rec)
+    }
+    return supabase.from('expenses').insert(data).select().single()
+  },
+
+  getCategories: () => DEMO_MODE
+    ? ok([
+        { id: 'ec1', name: 'Vehicle Repair'   },
+        { id: 'ec2', name: 'Spare Parts'      },
+        { id: 'ec3', name: 'Labour / Wages'   },
+        { id: 'ec4', name: 'Office Expense'   },
+        { id: 'ec5', name: 'Miscellaneous'    },
+      ])
+    : supabase.from('expense_categories').select('*').order('name'),
+}
+
+// ── Dashboard ──────────────────────────────────────────────
+export const dashboardApi = {
+  getSummary: async () => {
+    if (DEMO_MODE) return ok(store.getDashboardSummary())
+    const [customers, vehicles, jobs, billing, payments, fuel] = await Promise.all([
+      supabase.from('customers').select('id', { count: 'exact', head: true }).eq('is_active', true),
+      supabase.from('vehicles').select('id', { count: 'exact', head: true }).eq('is_active', true),
+      supabase.from('borewell_jobs').select('id, status', { count: 'exact' }),
+      supabase.from('invoices').select('final_amount, status'),
+      supabase.from('payments').select('amount'),
+      supabase.from('fuel_entries').select('total_amount'),
+    ])
+    const totalBilling  = billing.data?.reduce((s, i) => s + Number(i.final_amount), 0) || 0
+    const totalPayments = payments.data?.reduce((s, p) => s + Number(p.amount), 0) || 0
+    const totalFuel     = fuel.data?.reduce((s, f) => s + Number(f.total_amount), 0) || 0
+    return ok({
+      totalCustomers:      customers.count || 0,
+      totalVehicles:       vehicles.count  || 0,
+      totalJobs:           jobs.count      || 0,
+      pendingJobs:         jobs.data?.filter(j => j.status === 'pending').length || 0,
+      vehicleAssignedJobs: jobs.data?.filter(j => j.status === 'vehicle_assigned').length || 0,
+      dispatchedJobs:      jobs.data?.filter(j => j.status === 'dispatched').length || 0,
+      inProgressJobs:      jobs.data?.filter(j => j.status === 'in_progress').length || 0,
+      completedJobs:       jobs.data?.filter(j => j.status === 'completed').length || 0,
+      totalBilling, totalPayments,
+      totalOutstanding: totalBilling - totalPayments,
+      totalFuelExpense: totalFuel,
+    })
+  },
+
+  getRecentJobs: () => DEMO_MODE
+    ? ok([...store.jobs].sort((a, b) => new Date(b.created_at) - new Date(a.created_at)).slice(0, 5))
+    : supabase.from('borewell_jobs').select('*, customers(name), vehicles(name)').order('created_at', { ascending: false }).limit(5),
+
+  getRecentPayments: () => DEMO_MODE
+    ? ok([...store.payments].sort((a, b) => new Date(b.payment_date) - new Date(a.payment_date)).slice(0, 5))
+    : supabase.from('payments').select('*, customers(name), invoices(invoice_number)').order('payment_date', { ascending: false }).limit(5),
+
+  getPendingInvoices: () => DEMO_MODE
+    ? ok(store.invoices.filter(i => i.status !== 'paid').slice(0, 10))
+    : supabase.from('vw_invoice_summary').select('*').neq('status', 'paid').order('invoice_date', { ascending: false }).limit(10),
+}
