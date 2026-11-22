@@ -206,7 +206,10 @@ export const jobsApi = {
       water_depth_ft:  data.water_depth_ft  ?? null,
       casing_depth_ft: data.casing_depth_ft ?? null,
       water_found:     data.water_found     ?? null,
-    }).select().single()
+    }).select().single().then(r => {
+      if (r.error) throw new Error(r.error.message || 'Failed to create borewell job')
+      return r
+    })
   },
 
   update: (id, data) => {
@@ -233,7 +236,23 @@ export const jobsApi = {
       }
       return ok({ id, ...data })
     }
-    return supabase.from('borewell_jobs').update(data).eq('id', id).select().single()
+    // Build a payload with ONLY known borewell_jobs columns to avoid Supabase "unknown column" errors.
+    // Also throws properly on Supabase error so React Query onError fires correctly.
+    const knownFields = [
+      'vehicle_id','driver_id','job_date','location','village','district',
+      'status','notes','total_depth_ft','water_found','water_depth_ft','casing_depth_ft',
+      // Drilling detail columns (added in migration 003)
+      'drilling_start_date','completion_date','drilling_rate_mode',
+      'drilling_rate','drilling_amount','rate_slabs','materials','discount',
+    ]
+    const payload = {}
+    for (const key of knownFields) {
+      if (key in data) payload[key] = data[key] === '' ? null : data[key]
+    }
+    return supabase.from('borewell_jobs').update(payload).eq('id', id).select().single().then(r => {
+      if (r.error) throw new Error(r.error.message || 'Failed to update borewell job')
+      return r
+    })
   },
 
   getByCustomer: (cid) => DEMO_MODE

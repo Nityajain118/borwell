@@ -189,18 +189,37 @@ CREATE TABLE borewell_jobs (
   id              UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   job_number      TEXT NOT NULL UNIQUE DEFAULT ('BW-' || TO_CHAR(NOW(), 'YYYY') || '-' || LPAD(nextval('job_number_seq')::TEXT, 4, '0')),
   customer_id     UUID NOT NULL REFERENCES customers(id),
-  vehicle_id      UUID REFERENCES vehicles(id),
+  vehicle_id      UUID REFERENCES vehicles(id),          -- nullable: vehicle assigned later
   driver_id       UUID REFERENCES drivers(id),
   job_date        DATE NOT NULL,
   location        TEXT,
   village         TEXT,
   district        TEXT,
-  status          TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','vehicle_assigned','dispatched','in_progress','completed','invoice_generated','partially_paid','fully_paid','cancelled')),
+  status          TEXT NOT NULL DEFAULT 'pending' CHECK (status IN (
+                    'pending',
+                    'vehicle_assigned',
+                    'dispatched',
+                    'in_progress',
+                    'completed',
+                    'invoice_generated',
+                    'partially_paid',
+                    'fully_paid',
+                    'cancelled'
+                  )),
   total_depth_ft  NUMERIC(8,2),
   water_found     BOOLEAN,
   water_depth_ft  NUMERIC(8,2),
   casing_depth_ft NUMERIC(8,2),
   notes           TEXT,
+  -- Drilling detail fields (rate, materials, billing data)
+  drilling_start_date  DATE,
+  completion_date      DATE,
+  drilling_rate_mode   TEXT DEFAULT 'single',
+  drilling_rate        NUMERIC(10,2),
+  drilling_amount      NUMERIC(12,2),
+  rate_slabs           TEXT,
+  materials            TEXT,
+  discount             NUMERIC(12,2) DEFAULT 0,
   created_by      UUID REFERENCES user_profiles(id),
   created_at      TIMESTAMPTZ DEFAULT NOW(),
   updated_at      TIMESTAMPTZ DEFAULT NOW()
@@ -249,7 +268,7 @@ CREATE TABLE invoices (
   invoice_number    TEXT NOT NULL UNIQUE DEFAULT ('INV-' || TO_CHAR(NOW(), 'YYYY') || '-' || LPAD(nextval('invoice_number_seq')::TEXT, 4, '0')),
   job_id            UUID NOT NULL REFERENCES borewell_jobs(id),
   customer_id       UUID NOT NULL REFERENCES customers(id),
-  vehicle_id        UUID NOT NULL REFERENCES vehicles(id),
+  vehicle_id        UUID REFERENCES vehicles(id),        -- nullable: job may not have vehicle
   invoice_date      DATE NOT NULL,
   total_depth_ft    NUMERIC(8,2) NOT NULL,
   rate_per_foot     NUMERIC(10,2) NOT NULL,
@@ -384,7 +403,7 @@ SELECT
   i.final_amount - COALESCE(SUM(p.amount), 0) AS balance_due
 FROM invoices i
 JOIN customers c ON c.id = i.customer_id
-JOIN vehicles v ON v.id = i.vehicle_id
+LEFT JOIN vehicles v ON v.id = i.vehicle_id
 JOIN borewell_jobs j ON j.id = i.job_id
 LEFT JOIN payments p ON p.invoice_id = i.id
 GROUP BY i.id, i.invoice_number, i.invoice_date, i.final_amount, i.status,
@@ -517,10 +536,6 @@ ALTER TABLE invoice_charges ENABLE ROW LEVEL SECURITY;
 ALTER TABLE payments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE expense_categories ENABLE ROW LEVEL SECURITY;
 ALTER TABLE expenses ENABLE ROW LEVEL SECURITY;
-
--- Policy: All authenticated users can read all data
--- Policy: All authenticated users can insert/update
--- Policy: Only admins can delete
 
 CREATE POLICY "Authenticated users can read all" ON customers FOR SELECT TO authenticated USING (true);
 CREATE POLICY "Authenticated users can insert" ON customers FOR INSERT TO authenticated WITH CHECK (true);
