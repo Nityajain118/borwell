@@ -3,11 +3,12 @@ import { Outlet, NavLink, useNavigate } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
 import { useNavLayout } from '@/contexts/NavLayoutContext'
 import { useLang } from '@/contexts/LangContext'
+import { useTheme } from '@/contexts/ThemeContext'
 import { t } from '@/lib/i18n'
 import {
   LayoutDashboard, Users, Truck, Wrench, Fuel, Package,
   FileText, CreditCard, Receipt, BarChart3, Settings,
-  LogOut, Menu, X, ChevronRight,
+  LogOut, Menu, X, ChevronRight, Sun, Moon,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -41,9 +42,27 @@ export default function Layout() {
   const navigate = useNavigate()
   const { layout } = useNavLayout()
   const { lang } = useLang()
+  const { theme, setTheme } = useTheme()
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
+
+  function ThemeToggle({ className = '' }) {
+    return (
+      <Button
+        variant="ghost"
+        size="icon"
+        onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+        className={cn('shrink-0', className)}
+        title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+        aria-label={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+      >
+        {theme === 'dark'
+          ? <Sun className="h-4 w-4 text-yellow-400" />
+          : <Moon className="h-4 w-4" />}
+      </Button>
+    )
+  }
 
   // Build translated nav items inside the component
   const navItems = [
@@ -109,7 +128,7 @@ export default function Layout() {
             <img src={kushwahaLogo} alt="Kushwaha Borwell" className="w-8 h-8 object-contain rounded-lg" />
             <span className="font-semibold text-sm">Kushwaha Borwell</span>
           </div>
-          <div className="w-10" />
+          <ThemeToggle />
         </header>
 
         {/* Page content — extra bottom padding so content clears nav bar */}
@@ -228,11 +247,12 @@ export default function Layout() {
             className={cn('object-contain shrink-0 rounded-lg', collapsed ? 'h-10 w-10' : 'h-12 w-12')}
           />
           {!collapsed && (
-            <div className="overflow-hidden">
+            <div className="overflow-hidden flex-1">
               <p className="font-bold text-sm leading-tight">Kushwaha Borwell</p>
               <p className="text-xs text-muted-foreground">Management System</p>
             </div>
           )}
+          {!collapsed && <ThemeToggle />}
         </div>
 
         {/* Nav */}
@@ -255,6 +275,9 @@ export default function Layout() {
               <p className="text-xs text-muted-foreground capitalize">{profile.role}</p>
             </div>
           )}
+          <div className={cn('flex items-center gap-1', collapsed ? 'justify-center' : 'px-1')}>
+            <ThemeToggle className="flex-1 justify-center" />
+          </div>
           <Button
             variant="ghost"
             size="sm"
@@ -286,7 +309,7 @@ export default function Layout() {
             <img src={kushwahaLogo} alt="Kushwaha Borwell" className="h-7 w-7 object-contain rounded-lg" />
             <span className="font-semibold text-sm">Kushwaha Borwell</span>
           </div>
-          <div className="w-10" />
+          <ThemeToggle />
         </header>
 
         {/* Page content */}

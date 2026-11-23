@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { customersApi } from '@/lib/api'
 import { formatCurrency } from '@/lib/format'
 import PageHeader from '@/components/PageHeader'
@@ -158,29 +158,42 @@ export default function CustomersPage() {
 
   function CustomerRow({ c }) {
     return (
-      <div className="flex items-center gap-3 p-4 rounded-lg border bg-card hover:bg-muted/30 transition-colors">
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2 flex-wrap">
-            <Link to={`/customers/${c.id}`} className="font-semibold hover:text-primary truncate">{c.name}</Link>
-            {Number(c.outstanding) > 0 && (
-              <Badge variant="destructive" className="text-xs">{formatCurrency(c.outstanding)} due</Badge>
-            )}
+      <Link
+        to={`/customers/${c.id}`}
+        className="block group"
+      >
+        <div className="flex items-center gap-3 p-4 rounded-lg border bg-card hover:bg-muted/40 dark:hover:bg-muted/20 active:bg-muted/60 transition-colors cursor-pointer">
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-semibold group-hover:text-primary transition-colors truncate">{c.name}</span>
+              {Number(c.outstanding) > 0 && (
+                <Badge variant="destructive" className="text-xs">{formatCurrency(c.outstanding)} due</Badge>
+              )}
+            </div>
+            <div className="flex items-center gap-4 mt-1 flex-wrap">
+              <span className="flex items-center gap-1 text-sm text-muted-foreground"><Phone className="h-3 w-3" />{c.mobile}</span>
+              {c.village && <span className="flex items-center gap-1 text-sm text-muted-foreground"><MapPin className="h-3 w-3" />{c.village}</span>}
+            </div>
+            <div className="flex gap-4 mt-1 text-xs text-muted-foreground">
+              <span>Jobs: {c.total_jobs || c.job_count || 0}</span>
+              <span>Billed: {formatCurrency(c.total_billed)}</span>
+              <span>Paid: {formatCurrency(c.total_paid)}</span>
+            </div>
           </div>
-          <div className="flex items-center gap-4 mt-1 flex-wrap">
-            <span className="flex items-center gap-1 text-sm text-muted-foreground"><Phone className="h-3 w-3" />{c.mobile}</span>
-            {c.village && <span className="flex items-center gap-1 text-sm text-muted-foreground"><MapPin className="h-3 w-3" />{c.village}</span>}
-          </div>
-          <div className="flex gap-4 mt-1 text-xs text-muted-foreground">
-            <span>Jobs: {c.total_jobs || c.job_count || 0}</span>
-            <span>Billed: {formatCurrency(c.total_billed)}</span>
-            <span>Paid: {formatCurrency(c.total_paid)}</span>
+          <div className="flex items-center gap-1 shrink-0">
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={e => { e.preventDefault(); e.stopPropagation(); openEdit(c) }}
+              className="h-8 w-8"
+              title="Edit customer"
+            >
+              <Edit2 className="h-4 w-4" />
+            </Button>
+            <ChevronRight className="h-4 w-4 text-muted-foreground group-hover:text-primary transition-colors" />
           </div>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
-          <Button variant="ghost" size="icon" onClick={() => openEdit(c)}><Edit2 className="h-4 w-4" /></Button>
-          <Link to={`/customers/${c.id}`}><Button variant="ghost" size="icon"><ChevronRight className="h-4 w-4" /></Button></Link>
-        </div>
-      </div>
+      </Link>
     )
   }
 

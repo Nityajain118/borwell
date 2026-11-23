@@ -263,7 +263,7 @@ export default function CustomerLedgerTab({ customerId, customer }) {
           value={summary.totalDebit}
           icon={TrendingUp}
           color="text-red-600"
-          bg="bg-red-50/60 border-red-100"
+          bg="bg-red-50/60 dark:bg-red-950/40 border-red-100 dark:border-red-900"
           note="Invoiced amount"
         />
         <SummaryCard
@@ -271,7 +271,7 @@ export default function CustomerLedgerTab({ customerId, customer }) {
           value={summary.totalCredit}
           icon={TrendingDown}
           color="text-green-600"
-          bg="bg-green-50/60 border-green-100"
+          bg="bg-green-50/60 dark:bg-green-950/40 border-green-100 dark:border-green-900"
           note="Payments received"
         />
         <SummaryCard
@@ -286,7 +286,7 @@ export default function CustomerLedgerTab({ customerId, customer }) {
           value={summary.netPayable}
           icon={AlertCircle}
           color={summary.netPayable > 0 ? 'text-red-600' : 'text-muted-foreground'}
-          bg={summary.netPayable > 0 ? 'bg-red-50 border-red-200' : 'bg-muted/40'}
+          bg={summary.netPayable > 0 ? 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800' : 'bg-muted/40'}
           note={summary.netPayable > 0 ? 'Amount due' : 'Nil'}
         />
         <SummaryCard
@@ -294,36 +294,36 @@ export default function CustomerLedgerTab({ customerId, customer }) {
           value={summary.advanceBalance}
           icon={CheckCircle2}
           color={summary.advanceBalance > 0 ? 'text-green-600' : 'text-muted-foreground'}
-          bg={summary.advanceBalance > 0 ? 'bg-green-50 border-green-200' : 'bg-muted/40'}
+          bg={summary.advanceBalance > 0 ? 'bg-green-50 dark:bg-green-950/40 border-green-200 dark:border-green-800' : 'bg-muted/40'}
           note={summary.advanceBalance > 0 ? 'Credit with us' : 'Nil'}
         />
       </div>
 
       {/* ── Status Banner ──────────────────────────────── */}
       {summary.netPayable > 0 && (
-        <div className="flex items-center gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3">
+        <div className="flex items-center gap-3 rounded-lg border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950/30 px-4 py-3">
           <AlertCircle className="h-5 w-5 text-red-500 shrink-0" />
           <div className="flex-1">
-            <p className="font-semibold text-red-700">Amount Outstanding</p>
-            <p className="text-sm text-red-600">{customer?.name} has an outstanding balance of <strong>{formatCurrency(summary.netPayable)}</strong></p>
+            <p className="font-semibold text-red-700 dark:text-red-400">Amount Outstanding</p>
+            <p className="text-sm text-red-600 dark:text-red-400">{customer?.name} has an outstanding balance of <strong>{formatCurrency(summary.netPayable)}</strong></p>
           </div>
-          <span className="text-2xl font-bold text-red-700">{formatCurrency(summary.netPayable)}</span>
+          <span className="text-2xl font-bold text-red-700 dark:text-red-400">{formatCurrency(summary.netPayable)}</span>
         </div>
       )}
       {summary.advanceBalance > 0 && (
-        <div className="flex items-center gap-3 rounded-lg border border-green-200 bg-green-50 px-4 py-3">
+        <div className="flex items-center gap-3 rounded-lg border border-green-200 dark:border-green-800 bg-green-50 dark:bg-green-950/30 px-4 py-3">
           <CheckCircle2 className="h-5 w-5 text-green-500 shrink-0" />
           <div className="flex-1">
-            <p className="font-semibold text-green-700">Customer has Advance Balance</p>
-            <p className="text-sm text-green-600">{customer?.name} has paid <strong>{formatCurrency(summary.advanceBalance)}</strong> extra. This will be adjusted against future bills.</p>
+            <p className="font-semibold text-green-700 dark:text-green-400">Customer has Advance Balance</p>
+            <p className="text-sm text-green-600 dark:text-green-400">{customer?.name} has paid <strong>{formatCurrency(summary.advanceBalance)}</strong> extra. This will be adjusted against future bills.</p>
           </div>
-          <span className="text-2xl font-bold text-green-700">{formatCurrency(summary.advanceBalance)}</span>
+          <span className="text-2xl font-bold text-green-700 dark:text-green-400">{formatCurrency(summary.advanceBalance)}</span>
         </div>
       )}
       {hasData && summary.closingBalance === 0 && (
-        <div className="flex items-center gap-3 rounded-lg border border-gray-200 bg-gray-50 px-4 py-3">
+        <div className="flex items-center gap-3 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/30 px-4 py-3">
           <CheckCircle2 className="h-5 w-5 text-gray-400 shrink-0" />
-          <p className="font-semibold text-gray-600">Account Settled — No outstanding balance.</p>
+          <p className="font-semibold text-gray-600 dark:text-gray-300">Account Settled — No outstanding balance.</p>
         </div>
       )}
 
@@ -488,8 +488,8 @@ export default function CustomerLedgerTab({ customerId, customer }) {
                         }`}>
                           {formatCurrency(Math.abs(entry.running_balance))}
                         </span>
-                        {entry.running_balance > 0 && <span className="text-[10px] font-bold text-red-500 bg-red-50 rounded px-1">Dr</span>}
-                        {entry.running_balance < 0 && <span className="text-[10px] font-bold text-green-600 bg-green-50 rounded px-1">Cr</span>}
+                        {entry.running_balance > 0 && <span className="text-[10px] font-bold text-red-500 bg-red-50 dark:bg-red-950/60 rounded px-1">Dr</span>}
+                        {entry.running_balance < 0 && <span className="text-[10px] font-bold text-green-600 bg-green-50 dark:bg-green-950/60 rounded px-1">Cr</span>}
                         {entry.running_balance === 0 && <Minus className="h-3 w-3 text-muted-foreground" />}
                       </div>
                     </td>
@@ -510,8 +510,8 @@ export default function CustomerLedgerTab({ customerId, customer }) {
                         }`}>
                           {formatCurrency(Math.abs(summary.closingBalance))}
                         </span>
-                        {summary.closingBalance > 0 && <span className="text-[10px] font-bold text-red-500 bg-red-50 rounded px-1">Dr</span>}
-                        {summary.closingBalance < 0 && <span className="text-[10px] font-bold text-green-600 bg-green-50 rounded px-1">Cr</span>}
+                        {summary.closingBalance > 0 && <span className="text-[10px] font-bold text-red-500 bg-red-50 dark:bg-red-950/60 rounded px-1">Dr</span>}
+                        {summary.closingBalance < 0 && <span className="text-[10px] font-bold text-green-600 bg-green-50 dark:bg-green-950/60 rounded px-1">Cr</span>}
                       </div>
                     </td>
                   </tr>
@@ -641,9 +641,9 @@ export default function CustomerLedgerTab({ customerId, customer }) {
 
             {/* Balance due indicator */}
             {selectedBalanceDue !== null && (
-              <div className="p-3 bg-green-50 rounded-lg text-center">
+              <div className="p-3 bg-green-50 dark:bg-green-950/40 rounded-lg text-center">
                 <p className="text-xs text-muted-foreground">Balance Due on this Invoice</p>
-                <p className="text-xl font-bold text-green-700">{formatCurrency(selectedBalanceDue)}</p>
+                <p className="text-xl font-bold text-green-700 dark:text-green-400">{formatCurrency(selectedBalanceDue)}</p>
               </div>
             )}
 
