@@ -687,7 +687,19 @@ export const paymentsApi = {
       }
       return ok(rec)
     }
-    return supabase.from('payments').insert(data).select().single()
+    return supabase.from('payments').insert({
+      invoice_id:   data.invoice_id,
+      customer_id:  data.customer_id,
+      payment_date: data.payment_date,
+      amount:       data.amount,
+      payment_mode: data.payment_mode || 'cash',
+      reference_no: data.reference_no || null,
+      notes:        data.notes        || null,
+      created_by:   data.created_by   || null,
+    }).select().single().then(r => {
+      if (r.error) throw new Error(r.error.message || 'Failed to record payment')
+      return r
+    })
   },
 
   getByCustomer: (cid) => DEMO_MODE
