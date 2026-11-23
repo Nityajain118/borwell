@@ -597,9 +597,23 @@ export const billingApi = {
     return inv
   },
 
-  getByCustomer: (cid) => DEMO_MODE
-    ? ok(store.invoices.filter(i => i.customer_id === cid))
-    : supabase.from('vw_invoice_summary').select('*').eq('customer_id', cid).order('invoice_date', { ascending: false }),
+  getByCustomer: async (cid) => {
+    if (DEMO_MODE) return ok(store.invoices.filter(i => i.customer_id === cid))
+    // Query invoices table directly (not the view) so the customer_id filter is reliable.
+    // Also compute amount_paid and outstanding by joining payments.
+    const { data, error } = await supabase
+      .from('invoices')
+      .select('*, payments(amount)')
+      .eq('customer_id', cid)
+      .order('invoice_date', { ascending: false })
+    if (error) return { data: null, error }
+    // Annotate each invoice with computed amount_paid and outstanding
+    const enriched = (data || []).map(inv => {
+      const amount_paid = (inv.payments || []).reduce((s, p) => s + Number(p.amount || 0), 0)
+      return { ...inv, amount_paid, outstanding: Math.max(0, Number(inv.final_amount) - amount_paid) }
+    })
+    return { data: enriched, error: null }
+  },
 
   getByJob: (jid) => DEMO_MODE
     ? ok(store.invoices.filter(i => i.job_id === jid))

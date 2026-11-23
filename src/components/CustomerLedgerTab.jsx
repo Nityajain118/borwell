@@ -1,9 +1,9 @@
 import React, { useState, useMemo, useRef } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useReactToPrint } from 'react-to-print'
 import { PrintBrandingHeader, PrintBrandingFooter } from '@/components/PrintBrandingHeader'
 import kushwahaLogo from '@/assets/kushwaha-logo.png'
-import { ledgerApi } from '@/lib/api'
+import { ledgerApi, billingApi, paymentsApi } from '@/lib/api'
 import { buildLedger, filterLedgerEntries } from '@/lib/ledger'
 import { formatCurrency, formatDate } from '@/lib/format'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -11,12 +11,15 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import LoadingSpinner from '@/components/LoadingSpinner'
+import { toast } from 'sonner'
+import { useAuth } from '@/contexts/AuthContext'
 import {
   BookOpen, TrendingUp, TrendingDown, Wallet,
   Printer, Search, CalendarRange, ArrowUpRight,
   ArrowDownLeft, Minus, AlertCircle, CheckCircle2,
-  IndianRupee, ChevronDown, ChevronUp
+  IndianRupee, ChevronDown, ChevronUp, CreditCard
 } from 'lucide-react'
 
 // ─── Summary card ──────────────────────────────────────────
@@ -159,6 +162,8 @@ const PrintableStatement = React.forwardRef(function PrintableStatement(
 // ─── Main Ledger Tab ───────────────────────────────────────
 export default function CustomerLedgerTab({ customerId, customer }) {
   const printRef = useRef(null)
+  const qc = useQueryClient()
+  const { user } = useAuth()
 
   // Filters
   const [fromDate, setFromDate]     = useState('')
@@ -167,12 +172,57 @@ export default function CustomerLedgerTab({ customerId, customer }) {
   const [search, setSearch]         = useState('')
   const [showFilters, setShowFilters] = useState(false)
 
+  // Payment modal state
+  const [showPayment, setShowPayment] = useState(false)
+  const [paymentForm, setPaymentForm] = useState({
+    invoice_id: '', payment_date: new Date().toISOString().split('T')[0],
+    amount: '', payment_mode: 'cash', reference_no: '', notes: '',
+  })
+
   // Fetch raw ledger data
   const { data: raw, isLoading, error } = useQuery({
     queryKey: ['customer-ledger', customerId],
     queryFn: () => ledgerApi.getCustomerLedgerData(customerId).then(r => r.data),
     enabled: !!customerId,
   })
+
+  // Fetch unpaid/partial invoices for the payment modal dropdown
+  const { data: unpaidInvoices = [] } = useQuery({
+    queryKey: ['customer-invoices', customerId],
+    queryFn: () => billingApi.getByCustomer(customerId).then(r => r.data || []),
+    enabled: !!customerId && showPayment,
+    select: (invoices) => invoices.filter(i => i.status !== 'paid'),
+  })
+
+  // Record payment mutation
+  const recordPayment = useMutation({
+    mutationFn: (data) => paymentsApi.create({ ...data, customer_id: customerId, created_by: user?.id }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['customer-ledger', customerId] })
+      qc.invalidateQueries({ queryKey: ['customer-invoices', customerId] })
+      qc.invalidateQueries({ queryKey: ['customer-payments', customerId] })
+      qc.invalidateQueries({ queryKey: ['customer-summary', customerId] })
+      qc.invalidateQueries({ queryKey: ['invoices'] })
+      toast.success('Payment recorded successfully')
+      setShowPayment(false)
+      setPaymentForm({ invoice_id: '', payment_date: new Date().toISOString().split('T')[0], amount: '', payment_mode: 'cash', reference_no: '', notes: '' })
+    },
+    onError: (e) => toast.error(e.message || 'Failed to record payment'),
+  })
+
+  const handlePaymentSubmit = (e) => {
+    e.preventDefault()
+    const amt = parseFloat(paymentForm.amount)
+    if (!paymentForm.invoice_id) { toast.error('Please select an invoice'); return }
+    if (!amt || amt <= 0) { toast.error('Enter a valid amount'); return }
+    recordPayment.mutate({ ...paymentForm, amount: amt })
+  }
+
+  // Compute balance due for selected invoice
+  const selectedInvoice = unpaidInvoices.find(i => i.id === paymentForm.invoice_id)
+  const selectedBalanceDue = selectedInvoice
+    ? Number(selectedInvoice.final_amount) - Number(selectedInvoice.amount_paid || 0)
+    : null
 
   // Build full ledger with date range
   const { entries: allEntries, summary } = useMemo(() => {
@@ -297,6 +347,12 @@ export default function CustomerLedgerTab({ customerId, customer }) {
           ))}
         </div>
         <div className="flex items-center gap-2">
+          {summary.netPayable > 0 && (
+            <Button size="sm" onClick={() => setShowPayment(true)} className="gap-1">
+              <CreditCard className="h-4 w-4" />
+              Record Payment
+            </Button>
+          )}
           <Button
             variant="outline" size="sm"
             onClick={() => setShowFilters(p => !p)}
@@ -546,6 +602,100 @@ export default function CustomerLedgerTab({ customerId, customer }) {
           toDate={toDate}
         />
       </div>
+
+      {/* ── Record Payment Dialog ────────────────────────── */}
+      <Dialog open={showPayment} onOpenChange={setShowPayment}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <CreditCard className="h-5 w-5" />
+              Record Payment — {customer?.name}
+            </DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handlePaymentSubmit} className="space-y-4">
+            {/* Invoice selector */}
+            <div className="space-y-1">
+              <Label>Invoice *</Label>
+              <select
+                className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                value={paymentForm.invoice_id}
+                onChange={e => {
+                  const inv = unpaidInvoices.find(i => i.id === e.target.value)
+                  const bal = inv ? Math.max(0, Number(inv.final_amount) - Number(inv.amount_paid || 0)) : ''
+                  setPaymentForm(f => ({ ...f, invoice_id: e.target.value, amount: bal ? bal.toFixed(2) : '' }))
+                }}
+                required
+              >
+                <option value="">— Select invoice —</option>
+                {unpaidInvoices.map(inv => (
+                  <option key={inv.id} value={inv.id}>
+                    {inv.invoice_number} — {formatCurrency(inv.final_amount)}
+                    {inv.amount_paid > 0 ? ` (Paid: ${formatCurrency(inv.amount_paid)})` : ''}
+                  </option>
+                ))}
+                {unpaidInvoices.length === 0 && (
+                  <option disabled>No outstanding invoices</option>
+                )}
+              </select>
+            </div>
+
+            {/* Balance due indicator */}
+            {selectedBalanceDue !== null && (
+              <div className="p-3 bg-green-50 rounded-lg text-center">
+                <p className="text-xs text-muted-foreground">Balance Due on this Invoice</p>
+                <p className="text-xl font-bold text-green-700">{formatCurrency(selectedBalanceDue)}</p>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-1">
+                <Label>Payment Date</Label>
+                <Input type="date" value={paymentForm.payment_date} onChange={e => setPaymentForm(f => ({ ...f, payment_date: e.target.value }))} />
+              </div>
+              <div className="space-y-1">
+                <Label>Amount (₹) *</Label>
+                <Input
+                  type="number" step="0.01" value={paymentForm.amount}
+                  onChange={e => setPaymentForm(f => ({ ...f, amount: e.target.value }))}
+                  max={selectedBalanceDue ?? undefined}
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <Label>Payment Mode</Label>
+              <select
+                className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                value={paymentForm.payment_mode}
+                onChange={e => setPaymentForm(f => ({ ...f, payment_mode: e.target.value }))}
+              >
+                <option value="cash">Cash</option>
+                <option value="upi">UPI</option>
+                <option value="bank_transfer">Bank Transfer</option>
+                <option value="cheque">Cheque</option>
+                <option value="other">Other</option>
+              </select>
+            </div>
+
+            <div className="space-y-1">
+              <Label>Reference No.</Label>
+              <Input value={paymentForm.reference_no} onChange={e => setPaymentForm(f => ({ ...f, reference_no: e.target.value }))} placeholder="UPI ref / Cheque no" />
+            </div>
+            <div className="space-y-1">
+              <Label>Notes</Label>
+              <Input value={paymentForm.notes} onChange={e => setPaymentForm(f => ({ ...f, notes: e.target.value }))} placeholder="Payment notes" />
+            </div>
+
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setShowPayment(false)} disabled={recordPayment.isPending}>Cancel</Button>
+              <Button type="submit" disabled={recordPayment.isPending || unpaidInvoices.length === 0}>
+                {recordPayment.isPending ? 'Recording...' : 'Record Payment'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

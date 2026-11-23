@@ -21,7 +21,7 @@ import { t } from '@/lib/i18n'
 import { PrintBrandingHeader, PrintBrandingFooter } from '@/components/PrintBrandingHeader'
 import { calcSlabLineAmount, parseSlabs } from '@/lib/drilling'
 
-function PaymentForm({ invoice, onSave, onCancel, loading }) {
+function PaymentForm({ invoice, onSave, onCancel, loading, lang }) {
   const balanceDue = Number(invoice.final_amount) - (invoice._totalPaid || 0)
   const [form, setForm] = useState({
     payment_date: new Date().toISOString().split('T')[0],
@@ -59,7 +59,7 @@ function PaymentForm({ invoice, onSave, onCancel, loading }) {
       <div className="space-y-1"><Label>Reference No.</Label><Input value={form.reference_no} onChange={e => set('reference_no', e.target.value)} placeholder="UPI ref / Cheque no" /></div>
       <div className="space-y-1"><Label>Notes</Label><Input value={form.notes} onChange={e => set('notes', e.target.value)} placeholder="Payment notes" /></div>
       <DialogFooter>
-        <Button type="button" variant="outline" onClick={onCancel} disabled={loading}>{t('cancel', lang)}</Button>
+        <Button type="button" variant="outline" onClick={onCancel} disabled={loading}>{t('cancel', lang || 'en')}</Button>
         <Button type="submit" disabled={loading}>{loading ? 'Recording...' : 'Record Payment'}</Button>
       </DialogFooter>
     </form>
@@ -87,7 +87,7 @@ export default function InvoiceDetailPage() {
 
   const recordPayment = useMutation({
     mutationFn: (data) => paymentsApi.create({ ...data, invoice_id: id, customer_id: invoice.customer_id, created_by: user?.id }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['invoice', id] }); qc.invalidateQueries({ queryKey: ['invoice-payments', id] }); qc.invalidateQueries({ queryKey: ['invoices'] }); toast.success(t('payment_recorded', lang)); setShowPayment(false) },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['invoice', id] }); qc.invalidateQueries({ queryKey: ['invoice-payments', id] }); qc.invalidateQueries({ queryKey: ['invoices'] }); qc.invalidateQueries({ queryKey: ['customer-invoices'] }); qc.invalidateQueries({ queryKey: ['customer-payments'] }); qc.invalidateQueries({ queryKey: ['customer-summary'] }); qc.invalidateQueries({ queryKey: ['customer-ledger'] }); toast.success(t('payment_recorded', lang)); setShowPayment(false) },
     onError: (e) => toast.error(e.message || 'Failed to record payment'),
   })
 
@@ -270,6 +270,7 @@ export default function InvoiceDetailPage() {
             onSave={d => recordPayment.mutate(d)}
             onCancel={() => setShowPayment(false)}
             loading={recordPayment.isPending}
+            lang={lang}
           />
         </DialogContent>
       </Dialog>
