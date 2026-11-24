@@ -12,7 +12,7 @@ import { Label } from '@/components/ui/label'
 import { Separator } from '@/components/ui/separator'
 import { Badge } from '@/components/ui/badge'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
-import { ArrowLeft, Printer, CreditCard, Building2, User, Wrench } from 'lucide-react'
+import { ArrowLeft, Printer, CreditCard, Building2, User, Wrench, MessageCircle, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useAuth } from '@/contexts/AuthContext'
 import { useReactToPrint } from 'react-to-print'
@@ -20,6 +20,7 @@ import { useLang } from '@/contexts/LangContext'
 import { t } from '@/lib/i18n'
 import { PrintBrandingHeader, PrintBrandingFooter } from '@/components/PrintBrandingHeader'
 import { calcSlabLineAmount, parseSlabs } from '@/lib/drilling'
+import { buildInvoiceMessage, whatsappShare } from '@/lib/whatsapp'
 
 function PaymentForm({ invoice, onSave, onCancel, loading, lang }) {
   const balanceDue = Number(invoice.final_amount) - (invoice._totalPaid || 0)
@@ -73,6 +74,7 @@ export default function InvoiceDetailPage() {
   const qc = useQueryClient()
   const { user } = useAuth()
   const [showPayment, setShowPayment] = useState(false)
+  const [waSending, setWaSending] = useState(false)
   const printRef = useRef()
 
   const { data: invoice, isLoading } = useQuery({
@@ -93,6 +95,18 @@ export default function InvoiceDetailPage() {
 
   const handlePrint = useReactToPrint({ contentRef: printRef, documentTitle: `Invoice-${invoice?.invoice_number}` })
 
+  async function handleWhatsApp() {
+    setWaSending(true)
+    try {
+      const message = buildInvoiceMessage(invoice, payments, lang)
+      const mobile = invoice.customers?.mobile
+      const ok = whatsappShare(mobile, message, (errMsg) => toast.error(errMsg))
+      if (ok) toast.success('Opening WhatsApp...')
+    } finally {
+      setWaSending(false)
+    }
+  }
+
   if (isLoading) return <LoadingSpinner />
   if (!invoice) return <div className="text-center py-16 text-muted-foreground">Invoice not found</div>
 
@@ -105,6 +119,15 @@ export default function InvoiceDetailPage() {
         <Button variant="ghost" onClick={() => navigate(-1)} className="gap-2"><ArrowLeft className="h-4 w-4" />Back</Button>
         <div className="flex-1" />
         <InvoiceStatusBadge status={invoice.status} />
+        <Button
+          variant="outline"
+          onClick={handleWhatsApp}
+          disabled={waSending}
+          className="gap-2 text-green-700 border-green-300 hover:bg-green-50 dark:text-green-400 dark:border-green-700 dark:hover:bg-green-950/30"
+        >
+          {waSending ? <Loader2 className="h-4 w-4 animate-spin" /> : <MessageCircle className="h-4 w-4" />}
+          WhatsApp
+        </Button>
         <Button variant="outline" onClick={handlePrint}><Printer className="h-4 w-4 mr-2" />{t('print', lang)}</Button>
         {balanceDue > 0.01 && <Button onClick={() => setShowPayment(true)}><CreditCard className="h-4 w-4 mr-2" />{t('record_payment', lang)}</Button>}
       </div>

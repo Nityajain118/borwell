@@ -10,7 +10,7 @@ import { Badge } from '@/components/ui/badge'
 import { JobStatusBadge, InvoiceStatusBadge } from '@/components/StatusBadge'
 import {
   Users, Truck, Wrench, CheckCircle2, IndianRupee,
-  TrendingUp, AlertCircle, Fuel, ArrowRight
+  TrendingUp, AlertCircle, Fuel, ArrowRight, Receipt, BarChart3, TrendingDown
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useLang } from '@/contexts/LangContext'
@@ -42,9 +42,31 @@ export default function Dashboard() {
     refetchInterval: 30000,
   })
 
+  const { data: profitSettings } = useQuery({
+    queryKey: ['profit-settings'],
+    queryFn: () => {
+      try {
+        const saved = localStorage.getItem('borwell_profit_margin')
+        return saved ? JSON.parse(saved) : { margin: 15 }
+      } catch { return { margin: 15 } }
+    },
+    staleTime: Infinity,
+  })
+
   if (summaryLoading) return <LoadingSpinner />
 
   const stats = summary || {}
+
+  // Expense breakdown
+  const fuelExpenses = stats.totalFuelExpense || 0
+  const laborExpenses = stats.totalLaborExpense || 0
+  const otherExpenses = stats.totalOtherExpense || 0
+  const totalExpenses = fuelExpenses + laborExpenses + otherExpenses
+
+  // Profit calculation
+  const margin = profitSettings?.margin ?? 15
+  const grossProfit = (stats.totalBilling || 0) * (margin / 100)
+  const netProfit = grossProfit - totalExpenses
 
   return (
     <div className="space-y-6">
@@ -86,14 +108,71 @@ export default function Dashboard() {
         />
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+      {/* Expense Breakdown */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <StatCard
-          title={t('fuel_expenses', lang)}
-          value={formatCurrency(stats.totalFuelExpense)}
+          title={lang === 'hi' ? 'ईंधन खर्च' : 'Fuel Expenses'}
+          value={formatCurrency(fuelExpenses)}
           icon={Fuel}
           color="orange"
         />
+        <StatCard
+          title={lang === 'hi' ? 'मजदूरी/वेतन' : 'Labor & Wages'}
+          value={formatCurrency(laborExpenses)}
+          icon={Users}
+          color="orange"
+        />
+        <StatCard
+          title={lang === 'hi' ? 'अन्य खर्च' : 'Other Expenses'}
+          value={formatCurrency(otherExpenses)}
+          icon={Receipt}
+          color="orange"
+        />
+        <StatCard
+          title={lang === 'hi' ? 'कुल खर्च' : 'Total Expenses'}
+          value={formatCurrency(totalExpenses)}
+          icon={TrendingDown}
+          color="red"
+        />
       </div>
+
+      {/* Profit Summary */}
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="text-base flex items-center gap-2">
+            <BarChart3 className="h-4 w-4 text-primary" />
+            {lang === 'hi' ? 'अनुमानित लाभ' : 'Estimated Net Profit'}
+            <span className="text-xs font-normal text-muted-foreground ml-1">
+              ({margin}% {lang === 'hi' ? 'मार्जिन' : 'margin configured'})
+            </span>
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+            <div className="text-center p-3 rounded-lg bg-blue-50 dark:bg-blue-950/30 border border-blue-100 dark:border-blue-900">
+              <p className="text-xs text-muted-foreground mb-1">{lang === 'hi' ? 'कुल राजस्व' : 'Total Revenue'}</p>
+              <p className="font-bold text-blue-700 dark:text-blue-400">{formatCurrency(stats.totalBilling)}</p>
+            </div>
+            <div className="text-center p-3 rounded-lg bg-purple-50 dark:bg-purple-950/30 border border-purple-100 dark:border-purple-900">
+              <p className="text-xs text-muted-foreground mb-1">{lang === 'hi' ? `अनुमानित सकल लाभ (${margin}%)` : `Gross Profit (${margin}%)`}</p>
+              <p className="font-bold text-purple-700 dark:text-purple-400">{formatCurrency(grossProfit)}</p>
+            </div>
+            <div className="text-center p-3 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-100 dark:border-red-900">
+              <p className="text-xs text-muted-foreground mb-1">{lang === 'hi' ? 'कुल खर्च' : 'Total Expenses'}</p>
+              <p className="font-bold text-red-700 dark:text-red-400">{formatCurrency(totalExpenses)}</p>
+            </div>
+            <div className={`text-center p-3 rounded-lg border ${netProfit >= 0 ? 'bg-green-50 dark:bg-green-950/30 border-green-100 dark:border-green-900' : 'bg-red-50 dark:bg-red-950/30 border-red-100 dark:border-red-900'}`}>
+              <p className="text-xs text-muted-foreground mb-1">{lang === 'hi' ? 'अनुमानित शुद्ध लाभ' : 'Est. Net Profit'}</p>
+              <p className={`font-bold ${netProfit >= 0 ? 'text-green-700 dark:text-green-400' : 'text-red-700 dark:text-red-400'}`}>{formatCurrency(netProfit)}</p>
+            </div>
+          </div>
+          <p className="text-xs text-muted-foreground mt-3 text-center">
+            {lang === 'hi'
+              ? '⚠️ यह अनुमानित लाभ है। वास्तविक लाभ सेटिंग में मार्जिन बदलें।'
+              : '⚠️ This is an estimate based on the configured profit margin. Change margin in Settings → Profit Margin.'}
+          </p>
+        </CardContent>
+      </Card>
 
       {/* Bottom Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -180,7 +259,10 @@ export default function Dashboard() {
                   <div key={p.id} className="flex items-center justify-between p-3 rounded-lg hover:bg-muted/50">
                     <div className="min-w-0">
                       <p className="font-medium text-sm truncate">{p.customers?.name}</p>
-                      <p className="text-xs text-muted-foreground">{p.invoices?.invoice_number} · {formatDate(p.payment_date)}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {p.invoices?.invoice_number || (p.payment_type === 'advance' ? 'Advance Payment' : '—')}
+                        {' · '}{formatDate(p.payment_date)}
+                      </p>
                     </div>
                     <div className="text-right shrink-0 ml-2">
                       <p className="font-semibold text-green-600">{formatCurrency(p.amount)}</p>

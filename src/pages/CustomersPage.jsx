@@ -1,7 +1,9 @@
-import React, { useState, useMemo } from 'react'
+import React, { useState, useMemo, useRef, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router-dom'
-import { customersApi } from '@/lib/api'
+import { customersApi, ledgerApi, billingApi, paymentsApi } from '@/lib/api'
+import { buildLedger } from '@/lib/ledger'
+import { buildLedgerMessage, whatsappShare } from '@/lib/whatsapp'
 import { formatCurrency } from '@/lib/format'
 import PageHeader from '@/components/PageHeader'
 import SearchInput from '@/components/SearchInput'
@@ -14,12 +16,74 @@ import { Textarea } from '@/components/ui/textarea'
 import { Card, CardContent } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Badge } from '@/components/ui/badge'
-import { Users, Phone, MapPin, ChevronRight, Plus, Edit2 } from 'lucide-react'
+import { Users, Phone, MapPin, ChevronRight, Plus, Edit2, MessageCircle, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useLang } from '@/contexts/LangContext'
 import { t } from '@/lib/i18n'
 
-function CustomerForm({ customer, onSave, onCancel, loading, lang }) {
+// ─── Village Autocomplete Input ────────────────────────────
+function VillageAutocomplete({ value, onChange, villages, lang }) {
+  const [open, setOpen] = useState(false)
+  const [inputVal, setInputVal] = useState(value || '')
+  const ref = useRef(null)
+
+  // Sync external value changes
+  useEffect(() => { setInputVal(value || '') }, [value])
+
+  // Close on outside click
+  useEffect(() => {
+    function handleClick(e) {
+      if (ref.current && !ref.current.contains(e.target)) setOpen(false)
+    }
+    document.addEventListener('mousedown', handleClick)
+    return () => document.removeEventListener('mousedown', handleClick)
+  }, [])
+
+  const filtered = useMemo(() => {
+    if (!inputVal.trim()) return villages
+    return villages.filter(v => v.toLowerCase().includes(inputVal.toLowerCase()))
+  }, [inputVal, villages])
+
+  function handleInput(e) {
+    setInputVal(e.target.value)
+    onChange(e.target.value)
+    setOpen(true)
+  }
+
+  function handleSelect(v) {
+    setInputVal(v)
+    onChange(v)
+    setOpen(false)
+  }
+
+  return (
+    <div ref={ref} className="relative">
+      <Input
+        value={inputVal}
+        onChange={handleInput}
+        onFocus={() => setOpen(true)}
+        placeholder={lang === 'hi' ? 'गाँव या क्षेत्र' : lang === 'hl' ? 'Gaon ya Area' : 'Village or area'}
+        autoComplete="off"
+      />
+      {open && filtered.length > 0 && (
+        <ul className="absolute z-50 w-full mt-1 bg-background border border-border rounded-md shadow-lg max-h-48 overflow-y-auto">
+          {filtered.map(v => (
+            <li
+              key={v}
+              onMouseDown={() => handleSelect(v)}
+              className="px-3 py-2 text-sm cursor-pointer hover:bg-muted/50 capitalize"
+            >
+              {v}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+// ─── Customer Form ─────────────────────────────────────────
+function CustomerForm({ customer, onSave, onCancel, loading, lang, villages }) {
   const [form, setForm] = useState({
     name:       customer?.name       || '',
     mobile:     customer?.mobile     || '',
@@ -60,7 +124,12 @@ function CustomerForm({ customer, onSave, onCancel, loading, lang }) {
         </div>
         <div className="space-y-1">
           <Label>{t('village_area', lang)}</Label>
-          <Input value={form.village} onChange={e => set('village', e.target.value)} placeholder={lang === 'hi' ? 'गाँव या क्षेत्र' : lang === 'hl' ? 'Gaon ya Area' : 'Village or area'} />
+          <VillageAutocomplete
+            value={form.village}
+            onChange={v => set('village', v)}
+            villages={villages}
+            lang={lang}
+          />
         </div>
       </div>
       <div className="space-y-1">
@@ -75,6 +144,7 @@ function CustomerForm({ customer, onSave, onCancel, loading, lang }) {
   )
 }
 
+// ─── Main Page ─────────────────────────────────────────────
 export default function CustomersPage() {
   const qc = useQueryClient()
   const { lang } = useLang()
@@ -82,6 +152,8 @@ export default function CustomersPage() {
   const [villageFilter, setVillageFilter] = useState('all')
   const [showForm, setShowForm]       = useState(false)
   const [editingCustomer, setEditingCustomer] = useState(null)
+  // Per-row WhatsApp loading state
+  const [waLoading, setWaLoading]     = useState(null) // customer id
 
   const { data: customers = [], isLoading } = useQuery({
     queryKey: ['customers-summary'],
@@ -113,7 +185,7 @@ export default function CustomersPage() {
     onError: (e) => toast.error(e.message || 'Failed to update customer'),
   })
 
-  // Collect unique villages for filter
+  // Collect unique villages for filter + autocomplete
   const villages = useMemo(() => {
     const vs = [...new Set(customers.map(c => c.village).filter(Boolean))].sort()
     return vs
@@ -151,12 +223,37 @@ export default function CustomersPage() {
   function openEdit(c) { setEditingCustomer(c); setShowForm(true) }
   function openAdd()   { setEditingCustomer(null); setShowForm(true) }
 
+  // WhatsApp from customer list — fetches ledger data inline
+  async function handleWhatsApp(e, c) {
+    e.preventDefault()
+    e.stopPropagation()
+    if (!c.mobile) {
+      toast.error('No mobile number saved for this customer.')
+      return
+    }
+    setWaLoading(c.id)
+    try {
+      // Fetch ledger data
+      const { data, error } = await ledgerApi.getCustomerLedgerData(c.id)
+      if (error || !data) throw new Error('Failed to load ledger data')
+      const { summary } = buildLedger(data.invoices || [], data.payments || [])
+      const message = buildLedgerMessage(c, summary, [], lang)
+      const ok = whatsappShare(c.mobile, message, (errMsg) => toast.error(errMsg))
+      if (ok) toast.success('Opening WhatsApp...')
+    } catch (err) {
+      toast.error(err.message || 'Failed to generate WhatsApp message')
+    } finally {
+      setWaLoading(null)
+    }
+  }
+
   const totalOutstanding = customers.reduce((s, c) => s + Number(c.outstanding || 0), 0)
   const totalBilled      = customers.reduce((s, c) => s + Number(c.total_billed  || 0), 0)
 
   if (isLoading) return <LoadingSpinner />
 
   function CustomerRow({ c }) {
+    const isWaLoading = waLoading === c.id
     return (
       <Link
         to={`/customers/${c.id}`}
@@ -181,6 +278,20 @@ export default function CustomersPage() {
             </div>
           </div>
           <div className="flex items-center gap-1 shrink-0">
+            {/* WhatsApp button */}
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={e => handleWhatsApp(e, c)}
+              disabled={isWaLoading}
+              className="h-8 w-8 text-green-600 hover:text-green-700 hover:bg-green-50 dark:hover:bg-green-950/30"
+              title="Send WhatsApp"
+            >
+              {isWaLoading
+                ? <Loader2 className="h-4 w-4 animate-spin" />
+                : <MessageCircle className="h-4 w-4" />}
+            </Button>
+            {/* Edit button */}
             <Button
               variant="ghost"
               size="icon"
@@ -265,6 +376,7 @@ export default function CustomersPage() {
             onCancel={() => { setShowForm(false); setEditingCustomer(null) }}
             loading={createMutation.isPending || updateMutation.isPending}
             lang={lang}
+            villages={villages}
           />
         </DialogContent>
       </Dialog>

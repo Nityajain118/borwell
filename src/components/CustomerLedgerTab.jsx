@@ -5,6 +5,7 @@ import { PrintBrandingHeader, PrintBrandingFooter } from '@/components/PrintBran
 import kushwahaLogo from '@/assets/kushwaha-logo.png'
 import { ledgerApi, billingApi, paymentsApi } from '@/lib/api'
 import { buildLedger, filterLedgerEntries } from '@/lib/ledger'
+import { buildLedgerMessage, whatsappShare } from '@/lib/whatsapp'
 import { formatCurrency, formatDate } from '@/lib/format'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -19,21 +20,11 @@ import {
   BookOpen, TrendingUp, TrendingDown, Wallet,
   Printer, Search, CalendarRange, ArrowUpRight,
   ArrowDownLeft, Minus, AlertCircle, CheckCircle2,
-  IndianRupee, ChevronDown, ChevronUp, CreditCard
+  IndianRupee, ChevronDown, ChevronUp, CreditCard,
+  MessageCircle, Loader2
 } from 'lucide-react'
-
-// ─── Summary card ──────────────────────────────────────────
-function SummaryCard({ label, value, icon: Icon, color = 'text-foreground', bg = 'bg-muted/40', note }) {
-  return (
-    <div className={`rounded-xl border p-4 ${bg} space-y-1`}>
-      <div className="flex items-center gap-2 text-xs text-muted-foreground font-medium uppercase tracking-wide">
-        <Icon className="h-3.5 w-3.5" />{label}
-      </div>
-      <p className={`text-xl font-bold ${color}`}>{formatCurrency(value)}</p>
-      {note && <p className="text-xs text-muted-foreground">{note}</p>}
-    </div>
-  )
-}
+import { useLang } from '@/contexts/LangContext'
+import { t } from '@/lib/i18n'
 
 // ─── Printable statement ───────────────────────────────────
 const PrintableStatement = React.forwardRef(function PrintableStatement(
@@ -56,7 +47,7 @@ const PrintableStatement = React.forwardRef(function PrintableStatement(
         <div>
           <p><strong>Customer:</strong> {customer?.name}</p>
           <p><strong>Mobile:</strong> {customer?.mobile}</p>
-          <p><strong>Address:</strong> {customer?.address || customer?.city || '—'}</p>
+          <p><strong>Address:</strong> {customer?.address || customer?.village || '—'}</p>
         </div>
         <div className="text-right">
           <p><strong>Statement Period:</strong></p>
@@ -78,226 +69,198 @@ const PrintableStatement = React.forwardRef(function PrintableStatement(
       {/* Table */}
       <table className="w-full border-collapse text-xs mb-6">
         <thead>
-          <tr className="bg-gray-100 border border-gray-300">
-            <th className="border border-gray-300 px-2 py-2 text-left">Date</th>
-            <th className="border border-gray-300 px-2 py-2 text-left">Particulars</th>
-            <th className="border border-gray-300 px-2 py-2 text-left">Reference</th>
-            <th className="border border-gray-300 px-2 py-2 text-right">Debit (Dr)</th>
-            <th className="border border-gray-300 px-2 py-2 text-right">Credit (Cr)</th>
-            <th className="border border-gray-300 px-2 py-2 text-right">Balance</th>
+          <tr className="bg-gray-100">
+            <th className="border border-gray-300 px-2 py-1.5 text-left">Date</th>
+            <th className="border border-gray-300 px-2 py-1.5 text-left">Particulars</th>
+            <th className="border border-gray-300 px-2 py-1.5 text-left">Reference</th>
+            <th className="border border-gray-300 px-2 py-1.5 text-right">Debit (Dr)</th>
+            <th className="border border-gray-300 px-2 py-1.5 text-right">Credit (Cr)</th>
+            <th className="border border-gray-300 px-2 py-1.5 text-right">Balance</th>
           </tr>
         </thead>
         <tbody>
-          {entries.map((e, i) => (
-            <tr key={e.id} className={i % 2 === 0 ? '' : 'bg-gray-50'}>
-              <td className="border border-gray-200 px-2 py-1.5">{formatDate(e.date)}</td>
-              <td className="border border-gray-200 px-2 py-1.5">
-                {e.particulars}
-                {e.location && <span className="text-gray-500"> · {e.location}</span>}
+          {entries.map((entry, i) => (
+            <tr key={entry.id} className={i % 2 === 0 ? 'bg-white' : 'bg-gray-50'}>
+              <td className="border border-gray-200 px-2 py-1">{formatDate(entry.date)}</td>
+              <td className="border border-gray-200 px-2 py-1">
+                <div>{entry.particulars}</div>
+                {entry.job_ref && <div className="text-gray-400">{entry.job_ref}</div>}
+                {entry.payment_mode && <div className="text-gray-400 capitalize">{entry.payment_mode}</div>}
               </td>
-              <td className="border border-gray-200 px-2 py-1.5 font-mono text-xs">{e.reference}</td>
-              <td className="border border-gray-200 px-2 py-1.5 text-right font-medium">
-                {e.debit > 0 ? formatCurrency(e.debit) : '—'}
-              </td>
-              <td className="border border-gray-200 px-2 py-1.5 text-right font-medium">
-                {e.credit > 0 ? formatCurrency(e.credit) : '—'}
-              </td>
-              <td className={`border border-gray-200 px-2 py-1.5 text-right font-semibold ${e.running_balance > 0 ? 'text-red-700' : e.running_balance < 0 ? 'text-green-700' : ''}`}>
-                {formatCurrency(Math.abs(e.running_balance))}
-                {' '}{e.running_balance > 0 ? 'Dr' : e.running_balance < 0 ? 'Cr' : ''}
+              <td className="border border-gray-200 px-2 py-1">{entry.reference}</td>
+              <td className="border border-gray-200 px-2 py-1 text-right text-red-700">{entry.debit > 0 ? formatCurrency(entry.debit) : '—'}</td>
+              <td className="border border-gray-200 px-2 py-1 text-right text-green-700">{entry.credit > 0 ? formatCurrency(entry.credit) : '—'}</td>
+              <td className="border border-gray-200 px-2 py-1 text-right font-medium">
+                <span className={entry.running_balance > 0 ? 'text-red-700' : entry.running_balance < 0 ? 'text-green-700' : ''}>
+                  {formatCurrency(Math.abs(entry.running_balance))}
+                  {entry.running_balance > 0 ? ' Dr' : entry.running_balance < 0 ? ' Cr' : ''}
+                </span>
               </td>
             </tr>
           ))}
-          {entries.length === 0 && (
-            <tr><td colSpan={6} className="text-center py-4 text-gray-500">No transactions in this period</td></tr>
-          )}
         </tbody>
         <tfoot>
-          <tr className="bg-gray-100 font-bold">
-            <td colSpan={3} className="border border-gray-300 px-2 py-2">Total</td>
-            <td className="border border-gray-300 px-2 py-2 text-right">{formatCurrency(summary.totalDebit)}</td>
-            <td className="border border-gray-300 px-2 py-2 text-right">{formatCurrency(summary.totalCredit)}</td>
-            <td className="border border-gray-300 px-2 py-2 text-right">
-              {formatCurrency(Math.abs(summary.closingBalance))}
-              {' '}{summary.closingBalance > 0 ? 'Dr' : summary.closingBalance < 0 ? 'Cr' : ''}
+          <tr className="bg-gray-100 font-semibold">
+            <td colSpan={3} className="border border-gray-300 px-2 py-1.5 text-right">Total</td>
+            <td className="border border-gray-300 px-2 py-1.5 text-right text-red-700">{formatCurrency(summary.totalDebit)}</td>
+            <td className="border border-gray-300 px-2 py-1.5 text-right text-green-700">{formatCurrency(summary.totalCredit)}</td>
+            <td className="border border-gray-300 px-2 py-1.5 text-right">
+              <span className={summary.closingBalance > 0 ? 'text-red-700' : summary.closingBalance < 0 ? 'text-green-700' : ''}>
+                {formatCurrency(Math.abs(summary.closingBalance))}
+                {summary.closingBalance > 0 ? ' Dr' : summary.closingBalance < 0 ? ' Cr' : ''}
+              </span>
             </td>
           </tr>
         </tfoot>
       </table>
 
-      {/* Footer summary */}
-      <div className="border-t-2 border-gray-800 pt-4 grid grid-cols-2 gap-6">
-        <div className="space-y-1 text-xs">
-          <div className="flex justify-between"><span>Opening Balance:</span><span>{formatCurrency(summary.openingBalance)}</span></div>
-          <div className="flex justify-between"><span>Total Debit (Dr):</span><span className="text-red-700">{formatCurrency(summary.totalDebit)}</span></div>
-          <div className="flex justify-between"><span>Total Credit (Cr):</span><span className="text-green-700">{formatCurrency(summary.totalCredit)}</span></div>
+      {/* Summary box */}
+      <div className="border border-gray-300 rounded p-4 text-xs grid grid-cols-2 gap-2 mb-4">
+        <div><strong>Total Billed (Dr):</strong> {formatCurrency(summary.totalDebit)}</div>
+        <div><strong>Total Paid (Cr):</strong> {formatCurrency(summary.totalCredit)}</div>
+        <div className={summary.netPayable > 0 ? 'text-red-700 font-bold' : ''}>
+          <strong>Outstanding Balance:</strong> {formatCurrency(summary.netPayable)}
         </div>
-        <div className="text-right">
-          {summary.netPayable > 0 ? (
-            <div className="border-2 border-red-400 rounded-lg p-3 inline-block">
-              <p className="text-xs text-gray-600">Amount Due / Net Payable</p>
-              <p className="text-2xl font-bold text-red-700">{formatCurrency(summary.netPayable)}</p>
-            </div>
-          ) : summary.advanceBalance > 0 ? (
-            <div className="border-2 border-green-400 rounded-lg p-3 inline-block">
-              <p className="text-xs text-gray-600">Customer Advance / Credit</p>
-              <p className="text-2xl font-bold text-green-700">{formatCurrency(summary.advanceBalance)}</p>
-            </div>
-          ) : (
-            <div className="border-2 border-gray-400 rounded-lg p-3 inline-block">
-              <p className="text-xs text-gray-600">Account Status</p>
-              <p className="text-xl font-bold text-gray-700">Settled ✓</p>
-            </div>
-          )}
-        </div>
+        {summary.advanceBalance > 0 && (
+          <div className="text-green-700 font-bold">
+            <strong>Advance Balance:</strong> {formatCurrency(summary.advanceBalance)}
+          </div>
+        )}
       </div>
 
-      <p className="text-center text-xs text-gray-400 mt-8">
-        Kushwaha Borwell — Borewell Drilling Management System | कुशवाह बोरवेल
+      <p className="text-xs text-gray-500 text-center">
+        Generated by Kushwaha Borwell Management System · {formatDate(new Date().toISOString())}
       </p>
+      <div className="hidden print:block">
+        <PrintBrandingFooter />
+      </div>
     </div>
   )
 })
 
-// ─── Main Ledger Tab ───────────────────────────────────────
-export default function CustomerLedgerTab({ customerId, customer }) {
-  const printRef = useRef(null)
+// ─── Main Component ────────────────────────────────────────
+export default function CustomerLedgerTab({ customer }) {
   const qc = useQueryClient()
   const { user } = useAuth()
+  const { lang } = useLang()
+  const printRef = useRef()
 
   // Filters
-  const [fromDate, setFromDate]     = useState('')
-  const [toDate, setToDate]         = useState('')
-  const [typeFilter, setTypeFilter] = useState('all')   // 'all' | 'debit' | 'credit'
-  const [search, setSearch]         = useState('')
-  const [showFilters, setShowFilters] = useState(false)
+  const [typeFilter, setTypeFilter] = useState('all')
+  const [searchQuery, setSearchQuery] = useState('')
+  const [fromDate, setFromDate] = useState('')
+  const [toDate, setToDate]   = useState('')
+  const [showDateFilter, setShowDateFilter] = useState(false)
 
-  // Payment modal state
+  // Payment dialog
   const [showPayment, setShowPayment] = useState(false)
+  const [paymentType, setPaymentType] = useState('regular') // 'regular' | 'advance'
   const [paymentForm, setPaymentForm] = useState({
     invoice_id: '', payment_date: new Date().toISOString().split('T')[0],
     amount: '', payment_mode: 'cash', reference_no: '', notes: '',
   })
 
-  // Fetch raw ledger data
-  const { data: raw, isLoading, error } = useQuery({
-    queryKey: ['customer-ledger', customerId],
-    queryFn: () => ledgerApi.getCustomerLedgerData(customerId).then(r => r.data),
-    enabled: !!customerId,
+  // WhatsApp loading
+  const [waSending, setWaSending] = useState(false)
+
+  // ── Data Fetching ─────────────────────────────────────────
+  const { data, isLoading, error } = useQuery({
+    queryKey: ['customer-ledger', customer?.id],
+    queryFn: () => ledgerApi.getCustomerLedgerData(customer.id),
+    enabled: !!customer?.id,
   })
 
-  // Fetch unpaid/partial invoices for the payment modal dropdown
-  const { data: unpaidInvoices = [] } = useQuery({
-    queryKey: ['customer-invoices', customerId],
-    queryFn: () => billingApi.getByCustomer(customerId).then(r => r.data || []),
-    enabled: !!customerId && showPayment,
-    select: (invoices) => invoices.filter(i => i.status !== 'paid'),
+  const { data: invoicesData } = useQuery({
+    queryKey: ['customer-invoices', customer?.id],
+    queryFn: () => billingApi.getByCustomer(customer.id).then(r => r.data || []),
+    enabled: !!customer?.id,
   })
 
-  // Record payment mutation
+  const unpaidInvoices = useMemo(() => {
+    return (invoicesData || []).filter(inv => {
+      const bal = Math.max(0, Number(inv.final_amount) - Number(inv.amount_paid || 0))
+      return bal > 0.01
+    })
+  }, [invoicesData])
+
+  const { entries: allEntries, summary } = useMemo(() => {
+    if (!data?.data) return { entries: [], summary: { openingBalance: 0, totalDebit: 0, totalCredit: 0, closingBalance: 0, netPayable: 0, advanceBalance: 0, totalAdvancePaid: 0 } }
+    return buildLedger(data.data.invoices || [], data.data.payments || [], fromDate || null, toDate || null)
+  }, [data, fromDate, toDate])
+
+  const displayEntries = useMemo(
+    () => filterLedgerEntries(allEntries, typeFilter, searchQuery),
+    [allEntries, typeFilter, searchQuery]
+  )
+
+  // ── Mutations ─────────────────────────────────────────────
   const recordPayment = useMutation({
-    mutationFn: (data) => paymentsApi.create({ ...data, customer_id: customerId, created_by: user?.id }),
+    mutationFn: (pData) => paymentsApi.create({ ...pData, customer_id: customer.id, created_by: user?.id }),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['customer-ledger', customerId] })
-      qc.invalidateQueries({ queryKey: ['customer-invoices', customerId] })
-      qc.invalidateQueries({ queryKey: ['customer-payments', customerId] })
-      qc.invalidateQueries({ queryKey: ['customer-summary', customerId] })
-      qc.invalidateQueries({ queryKey: ['invoices'] })
+      qc.invalidateQueries({ queryKey: ['customer-ledger', customer.id] })
+      qc.invalidateQueries({ queryKey: ['customer-invoices', customer.id] })
+      qc.invalidateQueries({ queryKey: ['customer-payments', customer.id] })
+      qc.invalidateQueries({ queryKey: ['customer-summary', customer.id] })
+      qc.invalidateQueries({ queryKey: ['customers-summary'] })
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] })
       toast.success('Payment recorded successfully')
       setShowPayment(false)
       setPaymentForm({ invoice_id: '', payment_date: new Date().toISOString().split('T')[0], amount: '', payment_mode: 'cash', reference_no: '', notes: '' })
+      setPaymentType('regular')
     },
     onError: (e) => toast.error(e.message || 'Failed to record payment'),
   })
 
-  const handlePaymentSubmit = (e) => {
+  // ── Payment Submit ────────────────────────────────────────
+  function handlePaymentSubmit(e) {
     e.preventDefault()
     const amt = parseFloat(paymentForm.amount)
-    if (!paymentForm.invoice_id) { toast.error('Please select an invoice'); return }
     if (!amt || amt <= 0) { toast.error('Enter a valid amount'); return }
-    recordPayment.mutate({ ...paymentForm, amount: amt })
+
+    if (paymentType === 'regular') {
+      if (!paymentForm.invoice_id) { toast.error('Select an invoice for regular payment'); return }
+      const inv = unpaidInvoices.find(i => i.id === paymentForm.invoice_id)
+      const bal = inv ? Math.max(0, Number(inv.final_amount) - Number(inv.amount_paid || 0)) : 0
+      if (amt > bal + 0.01) { toast.error(`Amount exceeds balance due (${formatCurrency(bal)})`); return }
+      recordPayment.mutate({ ...paymentForm, amount: amt, payment_type: 'regular' })
+    } else {
+      // Advance payment — no invoice required
+      recordPayment.mutate({ ...paymentForm, invoice_id: null, amount: amt, payment_type: 'advance', notes: paymentForm.notes || 'Advance Payment' })
+    }
   }
 
-  // Compute balance due for selected invoice
-  const selectedInvoice = unpaidInvoices.find(i => i.id === paymentForm.invoice_id)
-  const selectedBalanceDue = selectedInvoice
-    ? Number(selectedInvoice.final_amount) - Number(selectedInvoice.amount_paid || 0)
-    : null
+  // ── WhatsApp Sharing ──────────────────────────────────────
+  async function handleWhatsApp() {
+    setWaSending(true)
+    try {
+      const message = buildLedgerMessage(customer, summary, allEntries, lang)
+      const ok = whatsappShare(customer?.mobile, message, (errMsg) => toast.error(errMsg))
+      if (ok) toast.success('Opening WhatsApp...')
+    } finally {
+      setWaSending(false)
+    }
+  }
 
-  // Build full ledger with date range
-  const { entries: allEntries, summary } = useMemo(() => {
-    if (!raw) return { entries: [], summary: { openingBalance: 0, totalDebit: 0, totalCredit: 0, closingBalance: 0, netPayable: 0, advanceBalance: 0 } }
-    return buildLedger(raw.invoices, raw.payments, fromDate || null, toDate || null)
-  }, [raw, fromDate, toDate])
-
-  // Apply type + search filters (UI only, doesn't affect running balance)
-  const displayEntries = useMemo(
-    () => filterLedgerEntries(allEntries, typeFilter, search),
-    [allEntries, typeFilter, search]
-  )
-
-  // Print handler
+  // ── Print ─────────────────────────────────────────────────
   const handlePrint = useReactToPrint({
     contentRef: printRef,
     documentTitle: `Statement_${customer?.name?.replace(/\s+/g, '_')}_${new Date().toISOString().slice(0, 10)}`,
   })
 
+  // ── Computed ──────────────────────────────────────────────
+  const selectedBalanceDue = useMemo(() => {
+    if (!paymentForm.invoice_id) return null
+    const inv = unpaidInvoices.find(i => i.id === paymentForm.invoice_id)
+    return inv ? Math.max(0, Number(inv.final_amount) - Number(inv.amount_paid || 0)) : null
+  }, [paymentForm.invoice_id, unpaidInvoices])
+
   if (isLoading) return <LoadingSpinner />
-  if (error)     return <p className="text-center text-red-500 py-8">Failed to load ledger data.</p>
+  if (error) return <p className="text-center text-red-500 py-8">Failed to load ledger data.</p>
 
   const hasData = allEntries.length > 0
 
   return (
     <div className="space-y-5">
-
-      {/* ── Summary Cards ──────────────────────────────── */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
-        <SummaryCard
-          label="Opening Bal."
-          value={Math.abs(summary.openingBalance)}
-          icon={Wallet}
-          note={summary.openingBalance > 0 ? 'B/F Due' : summary.openingBalance < 0 ? 'B/F Advance' : 'Nil'}
-        />
-        <SummaryCard
-          label="Total Debit"
-          value={summary.totalDebit}
-          icon={TrendingUp}
-          color="text-red-600"
-          bg="bg-red-50/60 dark:bg-red-950/40 border-red-100 dark:border-red-900"
-          note="Invoiced amount"
-        />
-        <SummaryCard
-          label="Total Credit"
-          value={summary.totalCredit}
-          icon={TrendingDown}
-          color="text-green-600"
-          bg="bg-green-50/60 dark:bg-green-950/40 border-green-100 dark:border-green-900"
-          note="Payments received"
-        />
-        <SummaryCard
-          label="Closing Bal."
-          value={Math.abs(summary.closingBalance)}
-          icon={IndianRupee}
-          color={summary.closingBalance > 0 ? 'text-red-600' : summary.closingBalance < 0 ? 'text-green-600' : 'text-gray-600'}
-          note={summary.closingBalance > 0 ? 'Outstanding' : summary.closingBalance < 0 ? 'Advance' : 'Settled'}
-        />
-        <SummaryCard
-          label="Net Payable"
-          value={summary.netPayable}
-          icon={AlertCircle}
-          color={summary.netPayable > 0 ? 'text-red-600' : 'text-muted-foreground'}
-          bg={summary.netPayable > 0 ? 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800' : 'bg-muted/40'}
-          note={summary.netPayable > 0 ? 'Amount due' : 'Nil'}
-        />
-        <SummaryCard
-          label="Advance"
-          value={summary.advanceBalance}
-          icon={CheckCircle2}
-          color={summary.advanceBalance > 0 ? 'text-green-600' : 'text-muted-foreground'}
-          bg={summary.advanceBalance > 0 ? 'bg-green-50 dark:bg-green-950/40 border-green-200 dark:border-green-800' : 'bg-muted/40'}
-          note={summary.advanceBalance > 0 ? 'Credit with us' : 'Nil'}
-        />
-      </div>
 
       {/* ── Status Banner ──────────────────────────────── */}
       {summary.netPayable > 0 && (
@@ -315,7 +278,7 @@ export default function CustomerLedgerTab({ customerId, customer }) {
           <CheckCircle2 className="h-5 w-5 text-green-500 shrink-0" />
           <div className="flex-1">
             <p className="font-semibold text-green-700 dark:text-green-400">Customer has Advance Balance</p>
-            <p className="text-sm text-green-600 dark:text-green-400">{customer?.name} has paid <strong>{formatCurrency(summary.advanceBalance)}</strong> extra. This will be adjusted against future bills.</p>
+            <p className="text-sm text-green-600 dark:text-green-400">{customer?.name} has paid <strong>{formatCurrency(summary.advanceBalance)}</strong> extra. Will be adjusted against future invoices.</p>
           </div>
           <span className="text-2xl font-bold text-green-700 dark:text-green-400">{formatCurrency(summary.advanceBalance)}</span>
         </div>
@@ -339,28 +302,42 @@ export default function CustomerLedgerTab({ customerId, customer }) {
                 ${typeFilter === t
                   ? t === 'debit'  ? 'bg-red-100 text-red-700 border-red-200'
                   : t === 'credit' ? 'bg-green-100 text-green-700 border-green-200'
-                  :                  'bg-primary text-primary-foreground border-primary'
+                  : 'bg-primary text-primary-foreground border-primary'
                   : 'bg-muted text-muted-foreground border-transparent hover:bg-muted/80'}`}
             >
               {t === 'all' ? 'All Transactions' : t === 'debit' ? 'Debit Only (Dr)' : 'Credit Only (Cr)'}
             </button>
           ))}
         </div>
+
         <div className="flex items-center gap-2">
-          {summary.netPayable > 0 && (
-            <Button size="sm" onClick={() => setShowPayment(true)} className="gap-1">
-              <CreditCard className="h-4 w-4" />
-              Record Payment
-            </Button>
-          )}
           <Button
-            variant="outline" size="sm"
-            onClick={() => setShowFilters(p => !p)}
+            variant="outline"
+            size="sm"
+            onClick={handleWhatsApp}
+            disabled={waSending}
+            className="gap-2 text-green-700 border-green-300 hover:bg-green-50 dark:text-green-400 dark:border-green-700 dark:hover:bg-green-950/30"
+          >
+            {waSending ? <Loader2 className="h-4 w-4 animate-spin" /> : <MessageCircle className="h-4 w-4" />}
+            WhatsApp
+          </Button>
+          <Button
+            size="sm"
+            onClick={() => setShowPayment(true)}
+            className="gap-2"
+          >
+            <CreditCard className="h-4 w-4" />
+            Record Payment
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setShowDateFilter(v => !v)}
             className="gap-1"
           >
             <CalendarRange className="h-4 w-4" />
             Date Filter
-            {showFilters ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+            {showDateFilter ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
           </Button>
           <Button variant="outline" size="sm" onClick={handlePrint} className="gap-1">
             <Printer className="h-4 w-4" />
@@ -369,229 +346,196 @@ export default function CustomerLedgerTab({ customerId, customer }) {
         </div>
       </div>
 
-      {/* ── Date Filter Row ────────────────────────────── */}
-      {showFilters && (
-        <Card>
-          <CardContent className="p-4">
-            <div className="flex flex-wrap gap-4 items-end">
-              <div className="space-y-1">
-                <Label className="text-xs">From Date</Label>
-                <Input type="date" value={fromDate} onChange={e => setFromDate(e.target.value)} className="w-40" />
-              </div>
-              <div className="space-y-1">
-                <Label className="text-xs">To Date</Label>
-                <Input type="date" value={toDate}   onChange={e => setToDate(e.target.value)}   className="w-40" />
-              </div>
-              <div className="flex-1 space-y-1 min-w-48">
-                <Label className="text-xs">Search</Label>
-                <div className="relative">
-                  <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-                  <Input
-                    className="pl-8"
-                    placeholder="Reference, description..."
-                    value={search}
-                    onChange={e => setSearch(e.target.value)}
-                  />
-                </div>
-              </div>
-              <Button
-                variant="ghost" size="sm"
-                onClick={() => { setFromDate(''); setToDate(''); setSearch(''); setTypeFilter('all') }}
-              >
-                Clear All
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
+      {/* Date filter */}
+      {showDateFilter && (
+        <div className="flex items-center gap-3 p-3 rounded-lg bg-muted/40 border flex-wrap">
+          <div className="flex items-center gap-2">
+            <Label className="text-xs whitespace-nowrap">From</Label>
+            <Input type="date" value={fromDate} onChange={e => setFromDate(e.target.value)} className="h-8 text-xs w-36" />
+          </div>
+          <div className="flex items-center gap-2">
+            <Label className="text-xs whitespace-nowrap">To</Label>
+            <Input type="date" value={toDate} onChange={e => setToDate(e.target.value)} className="h-8 text-xs w-36" />
+          </div>
+          {(fromDate || toDate) && (
+            <Button variant="ghost" size="sm" onClick={() => { setFromDate(''); setToDate('') }} className="text-xs h-8">
+              Clear
+            </Button>
+          )}
+        </div>
       )}
 
-      {/* ── Ledger Table ───────────────────────────────── */}
+      {/* Search */}
+      <div className="relative">
+        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground pointer-events-none" />
+        <Input
+          value={searchQuery}
+          onChange={e => setSearchQuery(e.target.value)}
+          placeholder="Search transactions..."
+          className="pl-9"
+        />
+      </div>
+
+      {/* ── Account Statement Table ─────────────────────── */}
       <Card>
-        <CardHeader className="pb-3 flex-row items-center justify-between">
-          <CardTitle className="text-base flex items-center gap-2">
-            <BookOpen className="h-4 w-4 text-primary" />
-            Account Statement
-          </CardTitle>
-          <span className="text-xs text-muted-foreground">{displayEntries.length} transactions</span>
+        <CardHeader className="pb-0">
+          <div className="flex items-center justify-between">
+            <CardTitle className="text-sm flex items-center gap-2">
+              <BookOpen className="h-4 w-4" />
+              Account Statement
+            </CardTitle>
+            <span className="text-xs text-muted-foreground">{displayEntries.length} transactions</span>
+          </div>
         </CardHeader>
         <CardContent className="p-0">
-          {/* Opening balance row */}
-          {(fromDate || summary.openingBalance !== 0) && (
-            <div className="flex items-center justify-between px-4 py-2.5 bg-muted/60 border-b text-xs font-medium text-muted-foreground">
-              <span>Opening Balance {fromDate ? `as on ${formatDate(fromDate)}` : ''}</span>
-              <span className={
-                summary.openingBalance > 0 ? 'text-red-600 font-bold' :
-                summary.openingBalance < 0 ? 'text-green-600 font-bold' : ''
-              }>
-                {summary.openingBalance === 0
-                  ? 'Nil'
-                  : `${formatCurrency(Math.abs(summary.openingBalance))} ${summary.openingBalance > 0 ? 'Dr' : 'Cr'}`}
-              </span>
+          {displayEntries.length === 0 ? (
+            <div className="text-center py-12 text-muted-foreground">
+              <BookOpen className="h-8 w-8 mx-auto mb-2 opacity-30" />
+              <p>{allEntries.length === 0 ? 'No transactions yet' : 'No transactions match the filter'}</p>
             </div>
-          )}
-
-          {/* Desktop table */}
-          <div className="hidden md:block overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b bg-muted/30">
-                  <th className="text-left px-4 py-3 font-medium text-muted-foreground w-28">Date</th>
-                  <th className="text-left px-4 py-3 font-medium text-muted-foreground">Particulars</th>
-                  <th className="text-left px-4 py-3 font-medium text-muted-foreground w-36">Reference</th>
-                  <th className="text-right px-4 py-3 font-medium text-muted-foreground w-32">Debit (Dr)</th>
-                  <th className="text-right px-4 py-3 font-medium text-muted-foreground w-32">Credit (Cr)</th>
-                  <th className="text-right px-4 py-3 font-medium text-muted-foreground w-36">Balance</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {displayEntries.length === 0 && (
-                  <tr>
-                    <td colSpan={6} className="text-center py-12 text-muted-foreground">
-                      No transactions found{search ? ' for this search' : ''}
-                    </td>
-                  </tr>
-                )}
-                {displayEntries.map(entry => (
-                  <tr key={entry.id} className="hover:bg-muted/20 transition-colors">
-                    <td className="px-4 py-3 text-muted-foreground text-xs">{formatDate(entry.date)}</td>
-                    <td className="px-4 py-3">
-                      <div className="flex items-start gap-2">
-                        <div className={`mt-0.5 rounded-full p-1 shrink-0 ${entry.type === 'debit' ? 'bg-red-100' : 'bg-green-100'}`}>
-                          {entry.type === 'debit'
-                            ? <ArrowUpRight   className="h-3 w-3 text-red-600"   />
-                            : <ArrowDownLeft  className="h-3 w-3 text-green-600" />}
-                        </div>
-                        <div>
-                          <p className="font-medium leading-tight">{entry.particulars}</p>
-                          <div className="flex items-center gap-2 mt-0.5 flex-wrap">
-                            {entry.location && <span className="text-xs text-muted-foreground">{entry.location}</span>}
-                            {entry.job_ref  && <span className="text-xs text-primary/70 font-mono">{entry.job_ref}</span>}
-                            {entry.payment_mode && (
-                              <Badge variant="outline" className="text-[10px] h-4 px-1.5 py-0 capitalize">{entry.payment_mode}</Badge>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 font-mono text-xs text-muted-foreground">{entry.reference}</td>
-                    <td className="px-4 py-3 text-right font-semibold text-red-600">
-                      {entry.debit > 0 ? formatCurrency(entry.debit) : <span className="text-muted-foreground/40">—</span>}
-                    </td>
-                    <td className="px-4 py-3 text-right font-semibold text-green-600">
-                      {entry.credit > 0 ? formatCurrency(entry.credit) : <span className="text-muted-foreground/40">—</span>}
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      <div className="flex items-center justify-end gap-1">
-                        <span className={`font-bold ${
-                          entry.running_balance > 0 ? 'text-red-600' :
-                          entry.running_balance < 0 ? 'text-green-600' : 'text-muted-foreground'
-                        }`}>
-                          {formatCurrency(Math.abs(entry.running_balance))}
-                        </span>
-                        {entry.running_balance > 0 && <span className="text-[10px] font-bold text-red-500 bg-red-50 dark:bg-red-950/60 rounded px-1">Dr</span>}
-                        {entry.running_balance < 0 && <span className="text-[10px] font-bold text-green-600 bg-green-50 dark:bg-green-950/60 rounded px-1">Cr</span>}
-                        {entry.running_balance === 0 && <Minus className="h-3 w-3 text-muted-foreground" />}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-              {displayEntries.length > 0 && (
-                <tfoot>
-                  <tr className="border-t-2 bg-muted/40 font-semibold">
-                    <td colSpan={3} className="px-4 py-3 text-sm">Total</td>
-                    <td className="px-4 py-3 text-right text-red-600">{formatCurrency(summary.totalDebit)}</td>
-                    <td className="px-4 py-3 text-right text-green-600">{formatCurrency(summary.totalCredit)}</td>
-                    <td className="px-4 py-3 text-right">
-                      <div className="flex items-center justify-end gap-1">
-                        <span className={`font-bold ${
-                          summary.closingBalance > 0 ? 'text-red-600' :
-                          summary.closingBalance < 0 ? 'text-green-600' : ''
-                        }`}>
-                          {formatCurrency(Math.abs(summary.closingBalance))}
-                        </span>
-                        {summary.closingBalance > 0 && <span className="text-[10px] font-bold text-red-500 bg-red-50 dark:bg-red-950/60 rounded px-1">Dr</span>}
-                        {summary.closingBalance < 0 && <span className="text-[10px] font-bold text-green-600 bg-green-50 dark:bg-green-950/60 rounded px-1">Cr</span>}
-                      </div>
-                    </td>
-                  </tr>
-                </tfoot>
-              )}
-            </table>
-          </div>
-
-          {/* Mobile cards */}
-          <div className="md:hidden divide-y">
-            {displayEntries.length === 0 && (
-              <p className="text-center py-10 text-muted-foreground">No transactions found</p>
-            )}
-            {displayEntries.map(entry => (
-              <div key={entry.id} className="p-4 space-y-2">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-start gap-2 flex-1">
-                    <div className={`mt-0.5 rounded-full p-1.5 shrink-0 ${entry.type === 'debit' ? 'bg-red-100' : 'bg-green-100'}`}>
-                      {entry.type === 'debit'
-                        ? <ArrowUpRight  className="h-3.5 w-3.5 text-red-600"   />
-                        : <ArrowDownLeft className="h-3.5 w-3.5 text-green-600" />}
-                    </div>
-                    <div>
-                      <p className="font-medium text-sm">{entry.particulars}</p>
-                      <p className="text-xs text-muted-foreground">{formatDate(entry.date)}</p>
-                    </div>
-                  </div>
-                  <div className="text-right shrink-0">
-                    {entry.debit > 0  && <p className="font-bold text-red-600 text-sm">{formatCurrency(entry.debit)} Dr</p>}
-                    {entry.credit > 0 && <p className="font-bold text-green-600 text-sm">{formatCurrency(entry.credit)} Cr</p>}
-                  </div>
+          ) : (
+            <>
+              {/* Desktop Table */}
+              <div className="hidden md:block overflow-x-auto">
+                <div className="flex items-center justify-between px-4 py-2.5 bg-muted/60 border-b text-xs font-medium text-muted-foreground">
+                  <span className="w-24">Date</span>
+                  <span className="flex-1">Particulars</span>
+                  <span className="w-32">Reference</span>
+                  <span className="w-28 text-right">Debit (Dr)</span>
+                  <span className="w-28 text-right">Credit (Cr)</span>
+                  <span className="w-32 text-right">Balance</span>
                 </div>
-                <div className="flex items-center justify-between ml-8">
-                  <span className="font-mono text-xs text-muted-foreground">{entry.reference}</span>
-                  <div className="flex items-center gap-1">
-                    <span className="text-xs text-muted-foreground">Bal:</span>
-                    <span className={`text-xs font-bold ${
-                      entry.running_balance > 0 ? 'text-red-600' :
-                      entry.running_balance < 0 ? 'text-green-600' : 'text-muted-foreground'
-                    }`}>
-                      {formatCurrency(Math.abs(entry.running_balance))}
-                      {entry.running_balance > 0 ? ' Dr' : entry.running_balance < 0 ? ' Cr' : ''}
+                {/* Opening balance row */}
+                {summary.openingBalance !== 0 && (
+                  <div className="flex items-center px-4 py-2 border-b bg-muted/30 text-xs text-muted-foreground">
+                    <span className="w-24">—</span>
+                    <span className="flex-1 font-medium">Opening Balance (B/F)</span>
+                    <span className="w-32">—</span>
+                    <span className="w-28" />
+                    <span className="w-28" />
+                    <span className={`w-32 text-right font-semibold ${summary.openingBalance > 0 ? 'text-red-600' : 'text-green-600'}`}>
+                      {formatCurrency(Math.abs(summary.openingBalance))}
+                      <span className="text-[10px] ml-1">{summary.openingBalance > 0 ? 'Dr' : 'Cr'}</span>
                     </span>
                   </div>
-                </div>
+                )}
+                <tbody className="block">
+                  {displayEntries.map(entry => (
+                    <tr key={entry.id} className="flex items-start border-b hover:bg-muted/20 transition-colors px-4 py-2.5 text-sm">
+                      <td className="w-24 text-xs text-muted-foreground shrink-0">{formatDate(entry.date)}</td>
+                      <td className="flex-1 min-w-0 pr-2">
+                        <div className="flex items-center gap-2">
+                          {entry.type === 'debit'
+                            ? <ArrowUpRight className="h-3.5 w-3.5 text-red-500 shrink-0" />
+                            : <ArrowDownLeft className="h-3.5 w-3.5 text-green-500 shrink-0" />}
+                          <span className="font-medium truncate">{entry.particulars}</span>
+                          {entry.is_advance && <Badge variant="outline" className="text-[9px] px-1 py-0 text-purple-600 border-purple-300">ADV</Badge>}
+                        </div>
+                        {entry.job_ref && <p className="text-xs text-muted-foreground ml-5">{entry.job_ref}</p>}
+                        {entry.payment_mode && <p className="text-xs text-muted-foreground ml-5 capitalize">{entry.payment_mode}</p>}
+                      </td>
+                      <td className="w-32 text-xs text-muted-foreground font-mono">{entry.reference}</td>
+                      <td className="w-28 text-right font-medium text-red-600">
+                        {entry.debit > 0 ? formatCurrency(entry.debit) : <Minus className="h-3 w-3 text-muted-foreground ml-auto" />}
+                      </td>
+                      <td className="w-28 text-right font-medium text-green-600">
+                        {entry.credit > 0 ? formatCurrency(entry.credit) : <Minus className="h-3 w-3 text-muted-foreground ml-auto" />}
+                      </td>
+                      <td className="w-32 text-right">
+                        <div className="flex items-center justify-end gap-1">
+                          <span className={`font-bold ${
+                            entry.running_balance > 0 ? 'text-red-600' :
+                            entry.running_balance < 0 ? 'text-green-600' : 'text-muted-foreground'
+                          }`}>
+                            {formatCurrency(Math.abs(entry.running_balance))}
+                          </span>
+                          {entry.running_balance > 0 && <span className="text-[10px] font-bold text-red-500 bg-red-50 dark:bg-red-950/60 rounded px-1">Dr</span>}
+                          {entry.running_balance < 0 && <span className="text-[10px] font-bold text-green-600 bg-green-50 dark:bg-green-950/60 rounded px-1">Cr</span>}
+                          {entry.running_balance === 0 && <Minus className="h-3 w-3 text-muted-foreground" />}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                {displayEntries.length > 0 && (
+                  <tfoot className="block">
+                    <tr className="flex border-t-2 bg-muted/40 font-semibold px-4 py-2.5 text-sm">
+                      <td className="w-24" />
+                      <td className="flex-1 font-bold">Total</td>
+                      <td className="w-32" />
+                      <td className="w-28 text-right text-red-600">{formatCurrency(summary.totalDebit)}</td>
+                      <td className="w-28 text-right text-green-600">{formatCurrency(summary.totalCredit)}</td>
+                      <td className="w-32 text-right">
+                        <div className="flex items-center justify-end gap-1">
+                          <span className={summary.closingBalance > 0 ? 'text-red-600' : summary.closingBalance < 0 ? 'text-green-600' : ''}>
+                            {formatCurrency(Math.abs(summary.closingBalance))}
+                          </span>
+                          {summary.closingBalance > 0 && <span className="text-[10px] font-bold text-red-500 bg-red-50 dark:bg-red-950/60 rounded px-1">Dr</span>}
+                          {summary.closingBalance < 0 && <span className="text-[10px] font-bold text-green-600 bg-green-50 dark:bg-green-950/60 rounded px-1">Cr</span>}
+                        </div>
+                      </td>
+                    </tr>
+                  </tfoot>
+                )}
               </div>
-            ))}
 
-            {/* Mobile closing total */}
-            {displayEntries.length > 0 && (
-              <div className="p-4 bg-muted/40 flex items-center justify-between font-semibold">
-                <div className="text-sm space-y-0.5">
-                  <p className="text-red-600">Dr: {formatCurrency(summary.totalDebit)}</p>
-                  <p className="text-green-600">Cr: {formatCurrency(summary.totalCredit)}</p>
-                </div>
-                <div className="text-right">
-                  <p className="text-xs text-muted-foreground">Closing Balance</p>
-                  <p className={`font-bold ${summary.closingBalance > 0 ? 'text-red-600' : summary.closingBalance < 0 ? 'text-green-600' : ''}`}>
-                    {formatCurrency(Math.abs(summary.closingBalance))}
-                    {summary.closingBalance > 0 ? ' Dr' : summary.closingBalance < 0 ? ' Cr' : ''}
-                  </p>
-                </div>
+              {/* Mobile cards */}
+              <div className="md:hidden divide-y">
+                {displayEntries.map(entry => (
+                  <div key={entry.id} className="p-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {entry.type === 'debit'
+                          ? <div className="shrink-0 w-7 h-7 rounded-full bg-red-100 dark:bg-red-950/40 flex items-center justify-center"><ArrowUpRight className="h-4 w-4 text-red-600" /></div>
+                          : <div className="shrink-0 w-7 h-7 rounded-full bg-green-100 dark:bg-green-950/40 flex items-center justify-center"><ArrowDownLeft className="h-4 w-4 text-green-600" /></div>}
+                        <div className="min-w-0">
+                          <p className="font-medium text-sm truncate">{entry.particulars}</p>
+                          <p className="text-xs text-muted-foreground">{formatDate(entry.date)}</p>
+                          <p className="text-xs text-muted-foreground font-mono">{entry.reference}</p>
+                          {entry.payment_mode && <p className="text-xs text-muted-foreground capitalize">{entry.payment_mode}</p>}
+                          {entry.is_advance && <Badge variant="outline" className="text-[9px] px-1 py-0 text-purple-600 border-purple-300 mt-1">Advance</Badge>}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        {entry.debit > 0 && <p className="font-bold text-red-600">{formatCurrency(entry.debit)}</p>}
+                        {entry.credit > 0 && <p className="font-bold text-green-600">{formatCurrency(entry.credit)}</p>}
+                        <div className="flex items-center justify-end gap-1 mt-1">
+                          <span className="text-xs text-muted-foreground">Bal:</span>
+                          <span className={`text-xs font-bold ${
+                            entry.running_balance > 0 ? 'text-red-600' :
+                            entry.running_balance < 0 ? 'text-green-600' : 'text-muted-foreground'
+                          }`}>
+                            {formatCurrency(Math.abs(entry.running_balance))}
+                            {entry.running_balance > 0 ? ' Dr' : entry.running_balance < 0 ? ' Cr' : ''}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+                {/* Mobile closing total */}
+                {displayEntries.length > 0 && (
+                  <div className="p-4 bg-muted/40 flex items-center justify-between font-semibold">
+                    <div className="text-sm space-y-0.5">
+                      <p className="text-red-600">Dr: {formatCurrency(summary.totalDebit)}</p>
+                      <p className="text-green-600">Cr: {formatCurrency(summary.totalCredit)}</p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-xs text-muted-foreground">Closing Balance</p>
+                      <p className={`font-bold ${summary.closingBalance > 0 ? 'text-red-600' : summary.closingBalance < 0 ? 'text-green-600' : ''}`}>
+                        {formatCurrency(Math.abs(summary.closingBalance))}
+                        {summary.closingBalance > 0 ? ' Dr' : summary.closingBalance < 0 ? ' Cr' : ''}
+                      </p>
+                    </div>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
+            </>
+          )}
         </CardContent>
       </Card>
 
       {/* Hidden printable area */}
-      <div className="hidden print:block">
-        <PrintableStatement
-          ref={printRef}
-          customer={customer}
-          entries={displayEntries}
-          summary={summary}
-          fromDate={fromDate}
-          toDate={toDate}
-        />
-      </div>
-      {/* Visible print wrapper (react-to-print needs it in DOM) */}
       <div style={{ display: 'none' }}>
         <PrintableStatement
           ref={printRef}
@@ -613,37 +557,81 @@ export default function CustomerLedgerTab({ customerId, customer }) {
             </DialogTitle>
           </DialogHeader>
           <form onSubmit={handlePaymentSubmit} className="space-y-4">
-            {/* Invoice selector */}
+
+            {/* Payment Type Selection */}
             <div className="space-y-1">
-              <Label>Invoice *</Label>
-              <select
-                className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-                value={paymentForm.invoice_id}
-                onChange={e => {
-                  const inv = unpaidInvoices.find(i => i.id === e.target.value)
-                  const bal = inv ? Math.max(0, Number(inv.final_amount) - Number(inv.amount_paid || 0)) : ''
-                  setPaymentForm(f => ({ ...f, invoice_id: e.target.value, amount: bal ? bal.toFixed(2) : '' }))
-                }}
-                required
-              >
-                <option value="">— Select invoice —</option>
-                {unpaidInvoices.map(inv => (
-                  <option key={inv.id} value={inv.id}>
-                    {inv.invoice_number} — {formatCurrency(inv.final_amount)}
-                    {inv.amount_paid > 0 ? ` (Paid: ${formatCurrency(inv.amount_paid)})` : ''}
-                  </option>
-                ))}
-                {unpaidInvoices.length === 0 && (
-                  <option disabled>No outstanding invoices</option>
-                )}
-              </select>
+              <Label>Payment Type</Label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPaymentType('regular')}
+                  className={`px-3 py-2 rounded-lg border text-sm font-medium transition-colors ${
+                    paymentType === 'regular'
+                      ? 'bg-primary text-primary-foreground border-primary'
+                      : 'border-border hover:bg-muted/50'
+                  }`}
+                >
+                  Regular Payment
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setPaymentType('advance'); setPaymentForm(f => ({ ...f, invoice_id: '', amount: '' })) }}
+                  className={`px-3 py-2 rounded-lg border text-sm font-medium transition-colors ${
+                    paymentType === 'advance'
+                      ? 'bg-purple-600 text-white border-purple-600'
+                      : 'border-border hover:bg-muted/50'
+                  }`}
+                >
+                  Advance Payment
+                </button>
+              </div>
+              {paymentType === 'advance' && (
+                <p className="text-xs text-purple-600 dark:text-purple-400 mt-1">
+                  Advance will be credited to customer account and adjusted against future invoices.
+                </p>
+              )}
             </div>
 
+            {/* Invoice selector — only for regular payments */}
+            {paymentType === 'regular' && (
+              <div className="space-y-1">
+                <Label>Invoice *</Label>
+                <select
+                  className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                  value={paymentForm.invoice_id}
+                  onChange={e => {
+                    const inv = unpaidInvoices.find(i => i.id === e.target.value)
+                    const bal = inv ? Math.max(0, Number(inv.final_amount) - Number(inv.amount_paid || 0)) : ''
+                    setPaymentForm(f => ({ ...f, invoice_id: e.target.value, amount: bal ? bal.toFixed(2) : '' }))
+                  }}
+                  required={paymentType === 'regular'}
+                >
+                  <option value="">— Select invoice —</option>
+                  {unpaidInvoices.map(inv => (
+                    <option key={inv.id} value={inv.id}>
+                      {inv.invoice_number} — {formatCurrency(inv.final_amount)}
+                      {inv.amount_paid > 0 ? ` (Paid: ${formatCurrency(inv.amount_paid)})` : ''}
+                    </option>
+                  ))}
+                  {unpaidInvoices.length === 0 && (
+                    <option disabled>No outstanding invoices</option>
+                  )}
+                </select>
+              </div>
+            )}
+
             {/* Balance due indicator */}
-            {selectedBalanceDue !== null && (
+            {paymentType === 'regular' && selectedBalanceDue !== null && (
               <div className="p-3 bg-green-50 dark:bg-green-950/40 rounded-lg text-center">
                 <p className="text-xs text-muted-foreground">Balance Due on this Invoice</p>
                 <p className="text-xl font-bold text-green-700 dark:text-green-400">{formatCurrency(selectedBalanceDue)}</p>
+              </div>
+            )}
+
+            {/* Advance note */}
+            {paymentType === 'advance' && summary.netPayable === 0 && (
+              <div className="p-3 bg-blue-50 dark:bg-blue-950/40 rounded-lg text-center">
+                <p className="text-xs text-blue-600 dark:text-blue-400">Recording advance before any invoice. Amount will be tracked as credit.</p>
               </div>
             )}
 
@@ -657,7 +645,7 @@ export default function CustomerLedgerTab({ customerId, customer }) {
                 <Input
                   type="number" step="0.01" value={paymentForm.amount}
                   onChange={e => setPaymentForm(f => ({ ...f, amount: e.target.value }))}
-                  max={selectedBalanceDue ?? undefined}
+                  max={paymentType === 'regular' && selectedBalanceDue != null ? selectedBalanceDue : undefined}
                   required
                 />
               </div>
@@ -684,12 +672,12 @@ export default function CustomerLedgerTab({ customerId, customer }) {
             </div>
             <div className="space-y-1">
               <Label>Notes</Label>
-              <Input value={paymentForm.notes} onChange={e => setPaymentForm(f => ({ ...f, notes: e.target.value }))} placeholder="Payment notes" />
+              <Input value={paymentForm.notes} onChange={e => setPaymentForm(f => ({ ...f, notes: e.target.value }))} placeholder={paymentType === 'advance' ? 'Advance payment notes' : 'Payment notes'} />
             </div>
 
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setShowPayment(false)} disabled={recordPayment.isPending}>Cancel</Button>
-              <Button type="submit" disabled={recordPayment.isPending || unpaidInvoices.length === 0}>
+              <Button type="submit" disabled={recordPayment.isPending || (paymentType === 'regular' && unpaidInvoices.length === 0)}>
                 {recordPayment.isPending ? 'Recording...' : 'Record Payment'}
               </Button>
             </DialogFooter>
@@ -699,4 +687,3 @@ export default function CustomerLedgerTab({ customerId, customer }) {
     </div>
   )
 }
-

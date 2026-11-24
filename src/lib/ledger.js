@@ -6,6 +6,7 @@
 //  ACCOUNTING RULE (Customer Perspective):
 //    DEBIT  (Dr) = Invoice generated  → customer owes us money
 //    CREDIT (Cr) = Payment received   → reduces what customer owes
+//                  Advance Payment    → also credit (customer pre-paid)
 //    Running Balance = cumulative (Dr - Cr)
 //      > 0  → Customer still owes us (Amount Due)
 //      = 0  → Account settled
@@ -16,8 +17,8 @@
  * Build ledger entries from invoices and payments arrays.
  * Both arrays must already be filtered to a single customer.
  *
- * @param {Array} invoices   - customer's invoices (each has invoice_date, final_amount, invoice_number, job_id)
- * @param {Array} payments   - customer's payments  (each has payment_date, amount, payment_mode, notes, invoices)
+ * @param {Array} invoices   - customer's invoices
+ * @param {Array} payments   - customer's payments (includes advance payments)
  * @param {string} [fromDate] - optional ISO date string filter start
  * @param {string} [toDate]   - optional ISO date string filter end
  * @returns {{ entries: LedgerEntry[], summary: LedgerSummary }}
@@ -41,20 +42,27 @@ export function buildLedger(invoices = [], payments = [], fromDate = null, toDat
     }))
 
   // 2. Convert payments → credit raw entries
-  const credits = payments.map(p => ({
-    id:          `cr_${p.id}`,
-    date:        p.payment_date,
-    type:        'credit',
-    particulars: p.notes || `Payment Received`,
-    reference:   p.invoices?.invoice_number || '—',
-    job_ref:     null,
-    location:    null,
-    debit:       0,
-    credit:      Number(p.amount),
-    payment_mode: p.payment_mode,
-    source_id:   p.id,
-    source_type: 'payment',
-  }))
+  const credits = payments.map(p => {
+    const isAdvance = p.payment_type === 'advance' || (!p.invoice_id && !p.invoices?.invoice_number)
+    return {
+      id:           `cr_${p.id}`,
+      date:         p.payment_date,
+      type:         'credit',
+      particulars:  isAdvance
+        ? (p.notes || 'Advance Payment')
+        : (p.notes || 'Payment Received'),
+      reference:    p.invoices?.invoice_number || (isAdvance ? 'ADV' : '—'),
+      job_ref:      null,
+      location:     null,
+      debit:        0,
+      credit:       Number(p.amount),
+      payment_mode: p.payment_mode,
+      payment_type: p.payment_type || (isAdvance ? 'advance' : 'regular'),
+      source_id:    p.id,
+      source_type:  'payment',
+      is_advance:   isAdvance,
+    }
+  })
 
   // 3. Merge + sort chronologically (oldest first) for running balance
   const all = [...debits, ...credits].sort((a, b) => {
@@ -92,12 +100,18 @@ export function buildLedger(invoices = [], payments = [], fromDate = null, toDat
     return { ...entry, running_balance: bal }
   })
 
-  // 8. Summary
+  // 8. Summary — use full (unfiltered) balance for advance/outstanding
   const totalDebit  = entries.reduce((s, e) => s + e.debit,  0)
   const totalCredit = entries.reduce((s, e) => s + e.credit, 0)
   const closingBalance = entries.length > 0
     ? entries[entries.length - 1].running_balance
     : openingBalance
+
+  // Advance balance = total advance payments not yet applied to any invoice
+  // We track this by looking at all credits of type advance in the FULL set
+  const totalAdvancePaid = credits
+    .filter(c => c.is_advance)
+    .reduce((s, c) => s + c.credit, 0)
 
   const summary = {
     openingBalance,
@@ -106,6 +120,7 @@ export function buildLedger(invoices = [], payments = [], fromDate = null, toDat
     closingBalance,                              // positive = due, negative = advance
     netPayable:  Math.max(0, closingBalance),
     advanceBalance: Math.max(0, -closingBalance),
+    totalAdvancePaid,
   }
 
   return { entries, summary }
@@ -129,4 +144,3 @@ export function filterLedgerEntries(entries, typeFilter = 'all', searchQuery = '
   }
   return result
 }
-

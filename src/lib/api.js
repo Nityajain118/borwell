@@ -634,6 +634,7 @@ export const ledgerApi = {
     }
     const [invRes, payRes] = await Promise.all([
       supabase.from('invoices').select('*, borewell_jobs(job_number, location)').eq('customer_id', customerId).order('invoice_date'),
+      // Fetch ALL payments for customer regardless of invoice_id (includes advance payments)
       supabase.from('payments').select('*, invoices(invoice_number)').eq('customer_id', customerId).order('payment_date'),
     ])
     if (invRes.error) return { data: null, error: invRes.error }
@@ -670,6 +671,7 @@ export const paymentsApi = {
         ...data,
         id: 'p_new_' + Date.now(),
         payment_date: data.payment_date || new Date().toISOString().split('T')[0],
+        payment_type: data.payment_type || 'regular',
         customers: customer ? { name: customer.name } : null,
         invoices:  invoice  ? { invoice_number: invoice.invoice_number } : null,
       }
@@ -688,11 +690,12 @@ export const paymentsApi = {
       return ok(rec)
     }
     return supabase.from('payments').insert({
-      invoice_id:   data.invoice_id,
+      invoice_id:   data.invoice_id   || null,
       customer_id:  data.customer_id,
       payment_date: data.payment_date,
       amount:       data.amount,
       payment_mode: data.payment_mode || 'cash',
+      payment_type: data.payment_type || 'regular',
       reference_no: data.reference_no || null,
       notes:        data.notes        || null,
       created_by:   data.created_by   || null,
@@ -764,17 +767,34 @@ export const expensesApi = {
 export const dashboardApi = {
   getSummary: async () => {
     if (DEMO_MODE) return ok(store.getDashboardSummary())
-    const [customers, vehicles, jobs, billing, payments, fuel] = await Promise.all([
+    const [customers, vehicles, jobs, billing, payments, fuel, expenses] = await Promise.all([
       supabase.from('customers').select('id', { count: 'exact', head: true }).eq('is_active', true),
       supabase.from('vehicles').select('id', { count: 'exact', head: true }).eq('is_active', true),
       supabase.from('borewell_jobs').select('id, status', { count: 'exact' }),
       supabase.from('invoices').select('final_amount, status'),
-      supabase.from('payments').select('amount'),
+      supabase.from('payments').select('amount, payment_type'),
       supabase.from('fuel_entries').select('total_amount'),
+      supabase.from('expenses').select('amount, expense_categories(name)'),
     ])
     const totalBilling  = billing.data?.reduce((s, i) => s + Number(i.final_amount), 0) || 0
+    // Only count non-advance payments toward totalPayments (advance is a liability until invoice is raised)
     const totalPayments = payments.data?.reduce((s, p) => s + Number(p.amount), 0) || 0
     const totalFuel     = fuel.data?.reduce((s, f) => s + Number(f.total_amount), 0) || 0
+
+    // Categorise expenses from the expenses table
+    let totalLaborExpense = 0
+    let totalOtherExpense = 0
+    if (expenses.data) {
+      expenses.data.forEach(e => {
+        const catName = (e.expense_categories?.name || '').toLowerCase()
+        if (catName.includes('labour') || catName.includes('labor') || catName.includes('wage')) {
+          totalLaborExpense += Number(e.amount || 0)
+        } else {
+          totalOtherExpense += Number(e.amount || 0)
+        }
+      })
+    }
+
     return ok({
       totalCustomers:      customers.count || 0,
       totalVehicles:       vehicles.count  || 0,
@@ -785,8 +805,10 @@ export const dashboardApi = {
       inProgressJobs:      jobs.data?.filter(j => j.status === 'in_progress').length || 0,
       completedJobs:       jobs.data?.filter(j => j.status === 'completed').length || 0,
       totalBilling, totalPayments,
-      totalOutstanding: totalBilling - totalPayments,
+      totalOutstanding: Math.max(0, totalBilling - totalPayments),
       totalFuelExpense: totalFuel,
+      totalLaborExpense,
+      totalOtherExpense,
     })
   },
 

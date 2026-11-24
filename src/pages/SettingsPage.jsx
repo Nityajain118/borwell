@@ -21,7 +21,7 @@ import {
   Download, Upload, FileJson, FileSpreadsheet, Clock,
   CheckCircle2, AlertTriangle, RefreshCw, Database,
   HardDrive, Info, ChevronDown, ChevronUp, Languages,
-  Eye, EyeOff, Lock, Sun, Moon,
+  Eye, EyeOff, Lock, Sun, Moon, BarChart3, Percent, TrendingUp,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { toast } from 'sonner'
@@ -800,6 +800,108 @@ function BackupRestoreTabInner({ onRequestRestore, restoring, externalRestoreRes
   )
 }
 
+// ─── Profit Margin Settings ───────────────────────────────────────────────────
+function ProfitMarginTab() {
+  const STORAGE_KEY = 'borwell_profit_margin'
+  const [saved, setSaved] = useState(() => {
+    try { return JSON.parse(localStorage.getItem(STORAGE_KEY)) || { margin: 15 } } catch { return { margin: 15 } }
+  })
+  const [customValue, setCustomValue] = useState(saved.margin.toString())
+  const [selected, setSelected] = useState(() => {
+    const presets = [10, 15, 20]
+    return presets.includes(saved.margin) ? saved.margin : 'custom'
+  })
+
+  function save(margin) {
+    const val = { margin: Number(margin) }
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(val))
+    setSaved(val)
+    toast.success(`Profit margin set to ${margin}%`)
+  }
+
+  function handlePreset(v) {
+    setSelected(v)
+    setCustomValue(v.toString())
+    save(v)
+  }
+
+  function handleCustomSave() {
+    const val = parseFloat(customValue)
+    if (!val || val <= 0 || val > 100) { toast.error('Enter a valid percentage between 1 and 100'); return }
+    save(val)
+  }
+
+  return (
+    <div className="max-w-lg space-y-4">
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <BarChart3 className="h-5 w-5 text-primary" />
+            Profit Margin Settings
+          </CardTitle>
+          <CardDescription>
+            Configure your estimated profit margin. Used on the Dashboard to calculate Estimated Net Profit.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="space-y-2">
+            <Label className="text-sm font-medium">Select Profit Margin %</Label>
+            <div className="grid grid-cols-3 gap-3">
+              {[10, 15, 20].map(v => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => handlePreset(v)}
+                  className={cn(
+                    'flex flex-col items-center justify-center p-4 rounded-xl border-2 transition-all',
+                    selected === v ? 'border-primary bg-primary/5' : 'border-border hover:bg-muted/50'
+                  )}
+                >
+                  <Percent className="h-5 w-5 mb-1 text-muted-foreground" />
+                  <span className="text-xl font-bold">{v}%</span>
+                  {selected === v && <span className="text-[10px] text-primary font-medium mt-1">✓ Active</span>}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <Label>Custom Percentage</Label>
+            <div className="flex gap-2">
+              <Input
+                type="number"
+                min="1" max="100" step="0.1"
+                value={customValue}
+                onChange={e => { setCustomValue(e.target.value); setSelected('custom') }}
+                placeholder="e.g. 12.5"
+                className="flex-1"
+              />
+              <span className="flex items-center px-3 text-muted-foreground font-medium">%</span>
+              <Button onClick={handleCustomSave} variant="outline">Save</Button>
+            </div>
+          </div>
+
+          {/* Current setting summary */}
+          <div className="rounded-lg bg-muted/40 p-4 space-y-1">
+            <p className="text-sm font-medium">Currently Configured: <span className="text-primary font-bold">{saved.margin}%</span></p>
+            <p className="text-xs text-muted-foreground">
+              Example: If Total Billed = ₹1,00,000 → Gross Profit = ₹{(100000 * saved.margin / 100).toLocaleString('en-IN')}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Net Profit = Gross Profit − Total Business Expenses
+            </p>
+          </div>
+
+          <div className="text-xs text-muted-foreground border border-dashed border-muted-foreground/30 rounded-lg p-3">
+            ⚠️ <strong>Note:</strong> This is an <em>estimated</em> profit margin, not actual job-level profitability.
+            It represents the assumed profit percentage on total revenue. Actual profit may vary based on real costs.
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  )
+}
+
 // ─── Main SettingsPage ───────────────────────────────────────────────────────
 export default function SettingsPage() {
   const { user, profile, changePassword } = useAuth()
@@ -874,6 +976,7 @@ export default function SettingsPage() {
           <TabsTrigger value="navigation"><Smartphone className="h-4 w-4 mr-1" />{t('navigation', lang)}</TabsTrigger>
           <TabsTrigger value="language"><Languages className="h-4 w-4 mr-1" />{t('language', lang)}</TabsTrigger>
           <TabsTrigger value="appearance"><Sun className="h-4 w-4 mr-1" />Appearance</TabsTrigger>
+          <TabsTrigger value="profit"><BarChart3 className="h-4 w-4 mr-1" />Profit Margin</TabsTrigger>
           <TabsTrigger value="backup"><HardDrive className="h-4 w-4 mr-1" />{t('backup_restore', lang)}</TabsTrigger>
         </TabsList>
 
@@ -1146,6 +1249,11 @@ export default function SettingsPage() {
               ))}
             </CardContent>
           </Card>
+        </TabsContent>
+
+        {/* Profit Margin Settings tab */}
+        <TabsContent value="profit">
+          <ProfitMarginTab />
         </TabsContent>
 
         {/* Backup & Restore tab */}
