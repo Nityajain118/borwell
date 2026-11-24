@@ -128,12 +128,13 @@ function buildLineItemsFromJob(job) {
     if (qty <= 0 || rate <= 0) return   // skip zero-value rows
 
     const name = (m.name || '').toLowerCase().trim()
-    // Skip "Drilling" material row ONLY if its amount = drilling_amount
-    // (exact duplicate of the Rate & Charges amount → would double-count)
+    // Skip ANY row named "Drilling" (case-insensitive) when drilling_amount > 0
+    // from Rate & Charges — that tab is the AUTHORITATIVE source for all drilling
+    // charges (single rate, slabs, or manual). The Materials tab is for PIPE and
+    // other physical materials only. Including a "Drilling" materials row alongside
+    // a Rate & Charges drilling row always causes double-counting.
     if (drillingAmt > 0 && name === 'drilling') {
-      const matAmt = qty * rate
-      if (Math.abs(matAmt - drillingAmt) < 0.01) return  // skip exact duplicate
-      // If different amount → user entered a separate drilling charge; include it
+      return  // always skip — Rate & Charges tab owns the drilling line
     }
 
     results.push({ ...m })

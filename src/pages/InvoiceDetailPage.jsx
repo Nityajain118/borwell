@@ -174,71 +174,111 @@ export default function InvoiceDetailPage() {
               </div>
             </div>
 
-            {/* Line Items */}
-            <div className="border rounded-lg overflow-hidden mb-6">
-              <table className="w-full text-sm">
-                <thead className="bg-muted/50">
-                  <tr>
-                    <th className="p-3 text-left">Description</th>
-                    <th className="p-3 text-right w-20">Qty</th>
-                    <th className="p-3 text-left w-16">Unit</th>
-                    <th className="p-3 text-right w-24">Rate (₹)</th>
-                    <th className="p-3 text-right w-28">Amount (₹)</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {/* Render saved line_items if present, otherwise fall back to basic_amount row */}
-                  {(() => {
-                    let lineItems = []
-                    try { lineItems = invoice.line_items ? JSON.parse(invoice.line_items) : [] } catch {}
-                    if (lineItems.length > 0) {
-                      return lineItems.map((it, i) => (
+            {/* Line Items — responsive: table on print/desktop, cards on mobile */}
+            {(() => {
+              let lineItems = []
+              try { lineItems = invoice.line_items ? JSON.parse(invoice.line_items) : [] } catch {}
+              const hasLineItems = lineItems.length > 0
+              const legacyRow = !hasLineItems ? [{
+                name: 'Borewell Drilling',
+                subtext: invoice.total_depth_ft > 0 ? `${invoice.total_depth_ft} feet × ₹${invoice.rate_per_foot} per foot` : null,
+                qty: invoice.total_depth_ft || '—',
+                unit: 'ft',
+                rate: invoice.rate_per_foot || 0,
+                amount: invoice.basic_amount,
+              }] : []
+              const rows = hasLineItems
+                ? lineItems.map(it => ({ name: it.name, qty: it.qty, unit: it.unit, rate: Number(it.rate), amount: it.amount }))
+                : legacyRow
+              const extraCharges = invoice.invoice_charges || []
+              const discount = Number(invoice.discount) || 0
+
+              return (
+                <div className="border rounded-lg overflow-hidden mb-6">
+                  {/* Desktop/Print table — hidden on mobile screens */}
+                  <table className="w-full text-sm hidden sm:table">
+                    <thead className="bg-muted/50">
+                      <tr>
+                        <th className="p-3 text-left">Description</th>
+                        <th className="p-3 text-right w-20">Qty</th>
+                        <th className="p-3 text-left w-16">Unit</th>
+                        <th className="p-3 text-right w-24">Rate (₹)</th>
+                        <th className="p-3 text-right w-28">Amount (₹)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map((it, i) => (
                         <tr key={i} className="border-t">
-                          <td className="p-3 font-medium">{it.name}</td>
+                          <td className="p-3 font-medium">
+                            {it.name}
+                            {it.subtext && <p className="text-muted-foreground text-xs">{it.subtext}</p>}
+                          </td>
                           <td className="p-3 text-right">{it.qty}</td>
                           <td className="p-3">{it.unit}</td>
                           <td className="p-3 text-right">₹{Number(it.rate).toFixed(2)}</td>
                           <td className="p-3 text-right font-medium">{formatCurrency(it.amount)}</td>
                         </tr>
-                      ))
-                    }
-                    // Legacy fallback: show depth × rate row
-                    return (
-                      <tr className="border-t">
-                        <td className="p-3">
-                          <p className="font-medium">Borewell Drilling</p>
-                          {invoice.total_depth_ft > 0 && (
-                            <p className="text-muted-foreground text-xs">{invoice.total_depth_ft} feet × ₹{invoice.rate_per_foot} per foot</p>
-                          )}
-                        </td>
-                        <td className="p-3 text-right">{invoice.total_depth_ft || '—'}</td>
-                        <td className="p-3">ft</td>
-                        <td className="p-3 text-right">₹{invoice.rate_per_foot || 0}</td>
-                        <td className="p-3 text-right font-medium">{formatCurrency(invoice.basic_amount)}</td>
+                      ))}
+                      {extraCharges.map((charge, i) => (
+                        <tr key={'c' + i} className="border-t">
+                          <td className="p-3" colSpan={4}>{charge.description}</td>
+                          <td className="p-3 text-right">{formatCurrency(charge.amount)}</td>
+                        </tr>
+                      ))}
+                      {discount > 0 && (
+                        <tr className="border-t">
+                          <td className="p-3 text-red-600" colSpan={4}>Discount</td>
+                          <td className="p-3 text-right text-red-600">− {formatCurrency(discount)}</td>
+                        </tr>
+                      )}
+                      <tr className="border-t bg-primary/5">
+                        <td className="p-3 font-bold text-base" colSpan={4}>Total Amount</td>
+                        <td className="p-3 text-right font-bold text-base text-primary">{formatCurrency(invoice.final_amount)}</td>
                       </tr>
-                    )
-                  })()}
-                  {/* Extra invoice-level charges */}
-                  {invoice.invoice_charges?.map((charge, i) => (
-                    <tr key={'c' + i} className="border-t">
-                      <td className="p-3" colSpan={3}>{charge.description}</td>
-                      <td></td>
-                      <td className="p-3 text-right">{formatCurrency(charge.amount)}</td>
-                    </tr>
-                  ))}
-                  {Number(invoice.discount) > 0 && (
-                    <tr className="border-t">
-                      <td className="p-3 text-red-600" colSpan={4}>Discount</td>
-                      <td className="p-3 text-right text-red-600">− {formatCurrency(invoice.discount)}</td>
-                    </tr>
-                  )}
-                  <tr className="border-t bg-primary/5">
-                    <td className="p-3 font-bold text-base" colSpan={4}>Total Amount</td>
-                    <td className="p-3 text-right font-bold text-base text-primary">{formatCurrency(invoice.final_amount)}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
+                    </tbody>
+                  </table>
+
+                  {/* Mobile card layout — shown only on small screens, hidden on desktop/print */}
+                  <div className="sm:hidden">
+                    {/* Mobile header row */}
+                    <div className="grid grid-cols-4 gap-1 bg-muted/50 px-3 py-2 text-xs font-semibold text-muted-foreground">
+                      <span className="col-span-2">Description</span>
+                      <span className="text-right">Qty × Rate</span>
+                      <span className="text-right">Amount</span>
+                    </div>
+                    {rows.map((it, i) => (
+                      <div key={i} className="grid grid-cols-4 gap-1 border-t px-3 py-2 text-sm items-start">
+                        <div className="col-span-2">
+                          <p className="font-medium leading-tight">{it.name}</p>
+                          {it.subtext && <p className="text-muted-foreground text-xs mt-0.5">{it.subtext}</p>}
+                          <p className="text-muted-foreground text-xs mt-0.5">{it.unit}</p>
+                        </div>
+                        <div className="text-right text-xs text-muted-foreground pt-0.5">
+                          {it.qty} × ₹{Number(it.rate).toFixed(0)}
+                        </div>
+                        <div className="text-right font-semibold">{formatCurrency(it.amount)}</div>
+                      </div>
+                    ))}
+                    {extraCharges.map((charge, i) => (
+                      <div key={'c' + i} className="grid grid-cols-4 gap-1 border-t px-3 py-2 text-sm">
+                        <div className="col-span-3 font-medium">{charge.description}</div>
+                        <div className="text-right font-semibold">{formatCurrency(charge.amount)}</div>
+                      </div>
+                    ))}
+                    {discount > 0 && (
+                      <div className="grid grid-cols-4 gap-1 border-t px-3 py-2 text-sm text-red-600">
+                        <div className="col-span-3">Discount</div>
+                        <div className="text-right">− {formatCurrency(discount)}</div>
+                      </div>
+                    )}
+                    <div className="grid grid-cols-4 gap-1 border-t bg-primary/5 px-3 py-2 font-bold text-sm">
+                      <div className="col-span-3">Total Amount</div>
+                      <div className="text-right text-primary">{formatCurrency(invoice.final_amount)}</div>
+                    </div>
+                  </div>
+                </div>
+              )
+            })()}
 
             {/* Payment Summary */}
             <div className="grid grid-cols-3 gap-4 p-4 bg-muted/30 rounded-lg">

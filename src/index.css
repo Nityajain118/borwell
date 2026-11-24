@@ -120,6 +120,25 @@ html, body {
   -webkit-text-size-adjust: 100%;
 }
 
+/* ── Modal / Dialog mobile fixes ────────────────────────────────────────────
+   When a Radix UI Dialog is open, Radix adds [data-scroll-locked] to <body>
+   to prevent background scrolling. We reinforce this for iOS Safari where
+   scroll locking can be bypassed.
+   The dialog itself uses top-5% + max-h-[90dvh] in dialog.jsx so that when
+   the virtual keyboard appears (shrinking the visual viewport) the modal
+   shrinks gracefully instead of jumping or clipping.
+   The overscroll-contain on the inner scroll div prevents scroll chaining. */
+body[data-scroll-locked] {
+  overflow: hidden !important;
+  touch-action: none;
+}
+
+/* Ensure modals use dynamic viewport height so they shrink with keyboard */
+[data-radix-dialog-content] {
+  --dialog-max-h: 90dvh;
+  max-height: var(--dialog-max-h, 90vh);
+}
+
 /* iPhone safe-area inset for bottom navigation */
 .safe-area-bottom {
   padding-bottom: env(safe-area-inset-bottom, 0px);
@@ -144,4 +163,8 @@ html, body {
   .dark .text-yellow-700 { color: #a16207 !important; }
   .dark .bg-blue-100  { background-color: #dbeafe !important; }
   .dark .text-blue-700 { color: #1d4ed8 !important; }
+
+  /* On print, always show the full table, never the mobile card layout */
+  .sm\:table { display: table !important; }
+  .sm\:hidden { display: none !important; }
 }
