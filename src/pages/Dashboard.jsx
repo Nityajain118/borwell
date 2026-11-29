@@ -108,6 +108,16 @@ export default function Dashboard() {
         />
       </div>
 
+      {/* Quick Access — Daily Ledger */}
+      <div className="flex gap-3 flex-wrap">
+        <Link to="/ledger">
+          <Button className="gap-2 bg-primary hover:bg-primary/90">
+            <IndianRupee className="h-4 w-4" />
+            {lang === 'hi' ? 'दैनिक डेबिट / क्रेडिट' : 'Daily Debit / Credit'}
+          </Button>
+        </Link>
+      </div>
+
       {/* Expense Breakdown */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <StatCard

@@ -8,7 +8,7 @@ import { t } from '@/lib/i18n'
 import {
   LayoutDashboard, Users, Truck, Wrench, Fuel, Package,
   FileText, CreditCard, Receipt, BarChart3, Settings,
-  LogOut, Menu, X, ChevronRight, Sun, Moon,
+  LogOut, Menu, X, ChevronRight, Sun, Moon, BookOpen,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -75,6 +75,7 @@ export default function Layout() {
     { to: '/billing', label: t('nav_billing', lang), icon: FileText },
     { to: '/payments', label: t('nav_payments', lang), icon: CreditCard },
     { to: '/expenses', label: t('nav_expenses', lang), icon: Receipt },
+    { to: '/ledger', label: 'Daily Ledger', icon: BookOpen },
     { to: '/reports', label: t('nav_reports', lang), icon: BarChart3 },
     { to: '/settings', label: t('nav_settings', lang), icon: Settings },
   ]

@@ -1,0 +1,673 @@
+import React, { useState, useMemo } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { dailyLedgerApi, customersApi, expensesApi } from '@/lib/api'
+import { formatCurrency, formatDate } from '@/lib/format'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Card, CardContent } from '@/components/ui/card'
+import { Badge } from '@/components/ui/badge'
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import {
+  TrendingUp, TrendingDown, IndianRupee, Plus, Search,
+  ArrowUpRight, ArrowDownLeft, Users
+} from 'lucide-react'
+import { toast } from 'sonner'
+import { supabase } from '@/lib/supabase'
+import LoadingSpinner from '@/components/LoadingSpinner'
+
+// ── Date helpers ──────────────────────────────────────────────────────────────
+function todayISO() { return new Date().toISOString().split('T')[0] }
+function startOfMonth() {
+  const d = new Date(); d.setDate(1)
+  return d.toISOString().split('T')[0]
+}
+function startOfWeek() {
+  const d = new Date()
+  d.setDate(d.getDate() - d.getDay())
+  return d.toISOString().split('T')[0]
+}
+
+const CATEGORIES = [
+  'All',
+  'Customer Billing',
+  'Payment Received',
+  'Fuel Expense',
+  'Fuel Supplier Payment',
+  'Business Expense',
+  'Other Income',
+]
+
+const PAYMENT_MODES = ['cash', 'upi', 'bank_transfer', 'cheque', 'other']
+
+// ── Category color helper ─────────────────────────────────────────────────────
+function categoryColor(cat) {
+  if (cat === 'Payment Received') return 'text-green-500'
+  if (cat === 'Customer Billing') return 'text-blue-400'
+  if (cat === 'Fuel Expense' || cat === 'Fuel Supplier Payment') return 'text-orange-400'
+  return 'text-red-400'
+}
+
+// ── Main Page ─────────────────────────────────────────────────────────────────
+export default function DailyLedgerPage() {
+  const qc = useQueryClient()
+
+  const [datePreset, setDatePreset] = useState('today')
+  const [customFrom, setCustomFrom] = useState(todayISO())
+  const [customTo, setCustomTo]     = useState(todayISO())
+  const [search, setSearch]         = useState('')
+  const [catFilter, setCatFilter]   = useState('All')
+  const [showEntry, setShowEntry]   = useState(false)
+
+  const { from, to } = useMemo(() => {
+    if (datePreset === 'today')  return { from: todayISO(), to: todayISO() }
+    if (datePreset === 'week')   return { from: startOfWeek(), to: todayISO() }
+    if (datePreset === 'month')  return { from: startOfMonth(), to: todayISO() }
+    if (datePreset === 'all')    return { from: null, to: null }
+    return { from: customFrom, to: customTo }
+  }, [datePreset, customFrom, customTo])
+
+  const { data: rows = [], isLoading } = useQuery({
+    queryKey: ['daily-ledger', from, to],
+    queryFn: () => dailyLedgerApi.getAll({ from, to }).then(r => r.data || []),
+    refetchInterval: 15000,
+  })
+
+  const filtered = useMemo(() => {
+    let r = rows
+    if (catFilter !== 'All') r = r.filter(x => x.category === catFilter)
+    if (search.trim()) {
+      const q = search.toLowerCase()
+      r = r.filter(x =>
+        x.description?.toLowerCase().includes(q) ||
+        x.party?.toLowerCase().includes(q) ||
+        x.category?.toLowerCase().includes(q)
+      )
+    }
+    return r
+  }, [rows, catFilter, search])
+
+  const totalDebit  = useMemo(() => filtered.reduce((s, r) => s + (r.debit  || 0), 0), [filtered])
+  const totalCredit = useMemo(() => filtered.reduce((s, r) => s + (r.credit || 0), 0), [filtered])
+  const net         = totalDebit - totalCredit
+
+  const customerSummary = useMemo(() => {
+    const map = {}
+    for (const r of rows) {
+      if (!r.customer_id) continue
+      if (!map[r.customer_id]) map[r.customer_id] = { name: r.party, debit: 0, credit: 0 }
+      map[r.customer_id].debit  += r.debit  || 0
+      map[r.customer_id].credit += r.credit || 0
+    }
+    return Object.values(map).sort((a, b) => (b.debit - b.credit) - (a.debit - a.credit))
+  }, [rows])
+
+  return (
+    <div className="space-y-5 pb-24">
+      {/* Header */}
+      <div className="flex items-center justify-between flex-wrap gap-3">
+        <div>
+          <h1 className="text-2xl font-bold flex items-center gap-2">
+            <IndianRupee className="h-6 w-6 text-primary" />
+            Daily Debit / Credit
+          </h1>
+          <p className="text-muted-foreground text-sm">Complete business accounting ledger</p>
+        </div>
+        <Button onClick={() => setShowEntry(true)} className="gap-2 bg-primary">
+          <Plus className="h-4 w-4" /> Quick Entry
+        </Button>
+      </div>
+
+      {/* Date Filter Bar */}
+      <div className="flex flex-wrap gap-2 items-center">
+        {['today','week','month','all','custom'].map(p => (
+          <Button
+            key={p}
+            size="sm"
+            variant={datePreset === p ? 'default' : 'outline'}
+            onClick={() => setDatePreset(p)}
+          >
+            {p === 'today' ? 'Today' : p === 'week' ? 'This Week' : p === 'month' ? 'This Month' : p === 'all' ? 'All Time' : 'Custom'}
+          </Button>
+        ))}
+        {datePreset === 'custom' && (
+          <div className="flex gap-2 items-center">
+            <Input type="date" className="w-36 h-8 text-sm" value={customFrom} onChange={e => setCustomFrom(e.target.value)} />
+            <span className="text-muted-foreground text-sm">to</span>
+            <Input type="date" className="w-36 h-8 text-sm" value={customTo}   onChange={e => setCustomTo(e.target.value)}   />
+          </div>
+        )}
+      </div>
+
+      {/* Summary Cards */}
+      <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+        <Card className="border-red-500/20 bg-red-500/5">
+          <CardContent className="p-4">
+            <div className="flex items-center gap-2 text-sm text-muted-foreground mb-1">
+              <TrendingDown className="h-4 w-4 text-red-400" /> Total Debit
+            </div>
+            <div className="text-xl font-bold text-red-400">{formatCurrency(totalDebit)}</div>
+          </CardContent>
+        </Card>
+        <Card className="border-green-500/20 bg-green-500/5">
+          <CardContent className="p-4">
+            <div className="flex items-center gap-2 text-sm text-muted-foreground mb-1">
+              <TrendingUp className="h-4 w-4 text-green-500" /> Total Credit
+            </div>
+            <div className="text-xl font-bold text-green-500">{formatCurrency(totalCredit)}</div>
+          </CardContent>
+        </Card>
+        <Card className={`col-span-2 md:col-span-1 border-primary/20 ${net > 0 ? 'bg-orange-500/5' : 'bg-green-500/5'}`}>
+          <CardContent className="p-4">
+            <div className="flex items-center gap-2 text-sm text-muted-foreground mb-1">
+              <IndianRupee className="h-4 w-4 text-primary" /> Net Balance
+            </div>
+            <div className={`text-xl font-bold ${net > 0 ? 'text-orange-400' : 'text-green-500'}`}>
+              {net > 0 ? '-' : '+'}{formatCurrency(Math.abs(net))}
+            </div>
+            <div className="text-xs text-muted-foreground mt-1">
+              {net > 0 ? 'Net expenditure exceeds income' : 'Net income surplus'}
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Tabs */}
+      <Tabs defaultValue="ledger">
+        <TabsList className="mb-3">
+          <TabsTrigger value="ledger">Transaction Ledger</TabsTrigger>
+          <TabsTrigger value="summary">Customer Summary</TabsTrigger>
+        </TabsList>
+
+        {/* ── LEDGER TAB ── */}
+        <TabsContent value="ledger">
+          <div className="flex flex-wrap gap-2 mb-3">
+            <div className="relative flex-1 min-w-48">
+              <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+              <Input
+                placeholder="Search description, party…"
+                className="pl-8 h-9"
+                value={search}
+                onChange={e => setSearch(e.target.value)}
+              />
+            </div>
+            <select
+              className="h-9 rounded-md border border-input bg-background px-3 text-sm"
+              value={catFilter}
+              onChange={e => setCatFilter(e.target.value)}
+            >
+              {CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+            </select>
+          </div>
+
+          {isLoading ? <LoadingSpinner /> : (
+            <>
+              {/* Desktop Table */}
+              <div className="hidden md:block rounded-lg border overflow-hidden">
+                <table className="w-full text-sm">
+                  <thead className="bg-muted/50">
+                    <tr>
+                      <th className="text-left p-3 font-medium">Date</th>
+                      <th className="text-left p-3 font-medium">Description</th>
+                      <th className="text-left p-3 font-medium">Party</th>
+                      <th className="text-left p-3 font-medium">Category</th>
+                      <th className="text-right p-3 font-medium text-red-400">Debit (₹)</th>
+                      <th className="text-right p-3 font-medium text-green-400">Credit (₹)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filtered.length === 0 && (
+                      <tr>
+                        <td colSpan={6} className="text-center py-12 text-muted-foreground">
+                          No transactions found for this period.
+                        </td>
+                      </tr>
+                    )}
+                    {filtered.map(row => (
+                      <tr key={row.id} className="border-t hover:bg-muted/30 transition-colors">
+                        <td className="p-3 text-muted-foreground whitespace-nowrap">{formatDate(row.date)}</td>
+                        <td className="p-3 max-w-xs">{row.description}</td>
+                        <td className="p-3 text-muted-foreground">{row.party}</td>
+                        <td className="p-3">
+                          <Badge variant="outline" className={`text-xs ${categoryColor(row.category)}`}>
+                            {row.category}
+                          </Badge>
+                        </td>
+                        <td className="p-3 text-right font-semibold text-red-400">
+                          {row.debit > 0 ? formatCurrency(row.debit) : '—'}
+                        </td>
+                        <td className="p-3 text-right font-semibold text-green-500">
+                          {row.credit > 0 ? formatCurrency(row.credit) : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                    {filtered.length > 0 && (
+                      <tr className="border-t bg-muted/60 font-bold">
+                        <td colSpan={4} className="p-3 text-right">Total</td>
+                        <td className="p-3 text-right text-red-400">{formatCurrency(totalDebit)}</td>
+                        <td className="p-3 text-right text-green-500">{formatCurrency(totalCredit)}</td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Mobile Card List */}
+              <div className="md:hidden space-y-2">
+                {filtered.length === 0 && (
+                  <div className="text-center py-12 text-muted-foreground">No transactions found.</div>
+                )}
+                {filtered.map(row => (
+                  <div key={row.id} className="rounded-lg border p-3 space-y-1">
+                    <div className="flex justify-between items-start">
+                      <div className="flex-1 min-w-0">
+                        <p className="font-medium text-sm truncate">{row.description}</p>
+                        <p className="text-xs text-muted-foreground">{row.party} · {formatDate(row.date)}</p>
+                      </div>
+                      <div className="ml-3 text-right shrink-0">
+                        {row.debit > 0 && (
+                          <div className="font-bold text-red-400 flex items-center gap-1 justify-end">
+                            <ArrowDownLeft className="h-3 w-3" />
+                            {formatCurrency(row.debit)}
+                          </div>
+                        )}
+                        {row.credit > 0 && (
+                          <div className="font-bold text-green-500 flex items-center gap-1 justify-end">
+                            <ArrowUpRight className="h-3 w-3" />
+                            {formatCurrency(row.credit)}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <Badge variant="outline" className={`text-xs ${categoryColor(row.category)}`}>
+                      {row.category}
+                    </Badge>
+                  </div>
+                ))}
+                {filtered.length > 0 && (
+                  <div className="rounded-lg border bg-muted/60 p-3 flex justify-between font-bold">
+                    <span className="text-red-400">{formatCurrency(totalDebit)}</span>
+                    <span className="text-muted-foreground">|</span>
+                    <span className="text-green-500">{formatCurrency(totalCredit)}</span>
+                    <span className="text-muted-foreground">Net: <span className={net > 0 ? 'text-orange-400' : 'text-green-500'}>{formatCurrency(net)}</span></span>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </TabsContent>
+
+        {/* ── CUSTOMER SUMMARY TAB ── */}
+        <TabsContent value="summary">
+          <div className="rounded-lg border overflow-hidden">
+            <table className="w-full text-sm">
+              <thead className="bg-muted/50">
+                <tr>
+                  <th className="text-left p-3 font-medium">Customer</th>
+                  <th className="text-right p-3 font-medium text-red-400">Total Billed (Dr)</th>
+                  <th className="text-right p-3 font-medium text-green-400">Total Paid (Cr)</th>
+                  <th className="text-right p-3 font-medium">Outstanding</th>
+                </tr>
+              </thead>
+              <tbody>
+                {customerSummary.length === 0 && (
+                  <tr>
+                    <td colSpan={4} className="text-center py-12 text-muted-foreground">No customer transactions found.</td>
+                  </tr>
+                )}
+                {customerSummary.map((c, i) => {
+                  const outstanding = c.debit - c.credit
+                  return (
+                    <tr key={i} className="border-t hover:bg-muted/30">
+                      <td className="p-3 font-medium">{c.name}</td>
+                      <td className="p-3 text-right text-red-400">{formatCurrency(c.debit)}</td>
+                      <td className="p-3 text-right text-green-500">{formatCurrency(c.credit)}</td>
+                      <td className={`p-3 text-right font-semibold ${outstanding > 0 ? 'text-orange-400' : 'text-green-500'}`}>
+                        {formatCurrency(Math.abs(outstanding))}
+                        {outstanding <= 0 && <span className="text-xs ml-1">(settled)</span>}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </TabsContent>
+      </Tabs>
+
+      {/* Quick Entry Dialog */}
+      {showEntry && (
+        <QuickEntryDialog
+          onClose={() => setShowEntry(false)}
+          onSuccess={() => {
+            setShowEntry(false)
+            qc.invalidateQueries({ queryKey: ['daily-ledger'] })
+            qc.invalidateQueries({ queryKey: ['dashboard-summary'] })
+            qc.invalidateQueries({ queryKey: ['customers'] })
+            qc.invalidateQueries({ queryKey: ['payments'] })
+            qc.invalidateQueries({ queryKey: ['expenses'] })
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+// ── Quick Entry Dialog ────────────────────────────────────────────────────────
+function QuickEntryDialog({ onClose, onSuccess }) {
+  const [step, setStep]           = useState('entry')
+  const [entryType, setEntryType] = useState('debit')
+  const [txnType, setTxnType]     = useState('expense')
+  const [customerId, setCustomerId]   = useState('')
+  const [customerSearch, setCustomerSearch] = useState('')
+  const [showDropdown, setShowDropdown]     = useState(false)
+  const [amount, setAmount]       = useState('')
+  const [desc, setDesc]           = useState('')
+  const [date, setDate]           = useState(todayISO())
+  const [payMode, setPayMode]     = useState('cash')
+  const [categoryId, setCategoryId] = useState('')
+  const [saving, setSaving]       = useState(false)
+  const [fieldErrors, setFieldErrors] = useState({})
+
+  // New customer fields
+  const [ncName,    setNcName]    = useState('')
+  const [ncMobile,  setNcMobile]  = useState('')
+  const [ncVillage, setNcVillage] = useState('')
+
+  const { data: customers = [] } = useQuery({
+    queryKey: ['customers'],
+    queryFn: () => customersApi.getAll().then(r => r.data || []),
+  })
+
+  const { data: expCats = [] } = useQuery({
+    queryKey: ['expense-categories'],
+    queryFn: () => expensesApi.getCategories().then(r => r.data || []),
+  })
+
+  const filteredCustomers = useMemo(() => {
+    if (!customerSearch) return customers
+    const q = customerSearch.toLowerCase()
+    return customers.filter(c =>
+      c.name?.toLowerCase().includes(q) || c.mobile?.includes(q) || c.village?.toLowerCase().includes(q)
+    ).slice(0, 8)
+  }, [customers, customerSearch])
+
+  const selectedCustomer = customers.find(c => c.id === customerId)
+
+  const txnTypes = entryType === 'credit'
+    ? [
+        { value: 'customer_payment', label: 'Customer Payment Received' },
+        { value: 'other_income',     label: 'Other Income' },
+      ]
+    : [
+        { value: 'expense',      label: 'Business Expense' },
+        { value: 'fuel_expense', label: 'Fuel Expense' },
+        { value: 'other_debit',  label: 'Other Debit / Outflow' },
+      ]
+
+  function handleEntryTypeChange(val) {
+    setEntryType(val)
+    setTxnType(val === 'credit' ? 'customer_payment' : 'expense')
+    setCustomerId('')
+    setCustomerSearch('')
+  }
+
+  async function saveNewCustomer() {
+    if (!ncName.trim()) { toast.error('Customer name is required'); return }
+    setSaving(true)
+    try {
+      const { data, error } = await supabase.from('customers').insert({
+        name: ncName.trim(),
+        mobile: ncMobile.trim() || null,
+        village: ncVillage.trim() || null,
+        is_active: true,
+      }).select().single()
+      if (error) throw error
+      setCustomerId(data.id)
+      setCustomerSearch(data.name)
+      setStep('entry')
+      toast.success(`Customer "${data.name}" created!`)
+    } catch (e) {
+      toast.error(e.message || 'Failed to create customer')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function handleSave() {
+    const errors = {}
+    if (!amount || isNaN(Number(amount)) || Number(amount) <= 0) errors.amount = 'Enter a valid amount'
+    if (entryType === 'credit' && txnType === 'customer_payment' && !customerId) errors.customer = 'Select a customer'
+    if (Object.keys(errors).length) { setFieldErrors(errors); return }
+
+    setSaving(true)
+    try {
+      const { error } = await dailyLedgerApi.createQuickEntry({
+        entry_type: entryType,
+        transaction_type: txnType,
+        customer_id: customerId || null,
+        amount: Number(amount),
+        description: desc.trim() || null,
+        date,
+        payment_mode: payMode,
+        category_id: categoryId || null,
+      })
+      if (error) throw error
+      toast.success('Entry saved successfully!')
+      onSuccess()
+    } catch (e) {
+      toast.error(e.message || 'Failed to save entry')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={onClose}>
+      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            {step === 'new_customer' ? (
+              <><Users className="h-5 w-5" /> Add New Customer</>
+            ) : (
+              <><Plus className="h-5 w-5" /> Quick Entry</>
+            )}
+          </DialogTitle>
+        </DialogHeader>
+
+        {step === 'new_customer' ? (
+          <div className="space-y-4 py-2">
+            <p className="text-sm text-muted-foreground">
+              Fill minimum details. Customer will be added to your Customer List automatically.
+            </p>
+            <div className="space-y-1">
+              <Label>Customer Name *</Label>
+              <Input value={ncName} onChange={e => setNcName(e.target.value)} placeholder="Full name" />
+            </div>
+            <div className="space-y-1">
+              <Label>Mobile Number</Label>
+              <Input value={ncMobile} onChange={e => setNcMobile(e.target.value)} placeholder="10-digit mobile" type="tel" />
+            </div>
+            <div className="space-y-1">
+              <Label>Village / Area</Label>
+              <Input value={ncVillage} onChange={e => setNcVillage(e.target.value)} placeholder="Village or locality" />
+            </div>
+            <DialogFooter className="flex gap-2 pt-2">
+              <Button variant="outline" onClick={() => setStep('entry')}>Cancel</Button>
+              <Button onClick={saveNewCustomer} disabled={saving}>
+                {saving ? 'Saving…' : 'Create & Continue'}
+              </Button>
+            </DialogFooter>
+          </div>
+        ) : (
+          <div className="space-y-4 py-2">
+            {/* Entry Type Toggle */}
+            <div className="space-y-1">
+              <Label>Entry Type</Label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  onClick={() => handleEntryTypeChange('debit')}
+                  className={`flex items-center justify-center gap-2 py-2.5 rounded-lg border-2 font-semibold text-sm transition-all ${
+                    entryType === 'debit'
+                      ? 'border-red-500 bg-red-500/10 text-red-400'
+                      : 'border-muted hover:border-red-400 text-muted-foreground'
+                  }`}
+                >
+                  <TrendingDown className="h-4 w-4" /> Debit (खर्च)
+                </button>
+                <button
+                  onClick={() => handleEntryTypeChange('credit')}
+                  className={`flex items-center justify-center gap-2 py-2.5 rounded-lg border-2 font-semibold text-sm transition-all ${
+                    entryType === 'credit'
+                      ? 'border-green-500 bg-green-500/10 text-green-500'
+                      : 'border-muted hover:border-green-400 text-muted-foreground'
+                  }`}
+                >
+                  <TrendingUp className="h-4 w-4" /> Credit (आमदनी)
+                </button>
+              </div>
+            </div>
+
+            {/* Transaction Type */}
+            <div className="space-y-1">
+              <Label>Transaction Type</Label>
+              <select
+                className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm"
+                value={txnType}
+                onChange={e => setTxnType(e.target.value)}
+              >
+                {txnTypes.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
+              </select>
+            </div>
+
+            {/* Customer */}
+            {(entryType === 'credit' || txnType === 'customer_payment') && (
+              <div className="space-y-1 relative">
+                <Label>Customer</Label>
+                <div className="flex gap-2">
+                  <div className="relative flex-1">
+                    <Input
+                      placeholder={selectedCustomer ? selectedCustomer.name : 'Search customer…'}
+                      value={selectedCustomer ? selectedCustomer.name : customerSearch}
+                      onChange={e => {
+                        setCustomerSearch(e.target.value)
+                        setCustomerId('')
+                        setShowDropdown(true)
+                      }}
+                      onFocus={() => setShowDropdown(true)}
+                      className={fieldErrors.customer ? 'border-red-500' : ''}
+                    />
+                    {showDropdown && customerSearch && !selectedCustomer && (
+                      <div className="absolute top-full left-0 right-0 mt-1 bg-popover border rounded-md shadow-lg z-50 max-h-48 overflow-y-auto">
+                        {filteredCustomers.length === 0 && (
+                          <div className="p-3 text-sm text-muted-foreground">No customer found</div>
+                        )}
+                        {filteredCustomers.map(c => (
+                          <button
+                            key={c.id}
+                            className="w-full text-left px-3 py-2 text-sm hover:bg-muted transition-colors"
+                            onClick={() => {
+                              setCustomerId(c.id)
+                              setCustomerSearch(c.name)
+                              setShowDropdown(false)
+                            }}
+                          >
+                            <div className="font-medium">{c.name}</div>
+                            <div className="text-xs text-muted-foreground">{c.mobile} · {c.village}</div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => { setStep('new_customer'); setShowDropdown(false) }}
+                    title="Add new customer"
+                  >
+                    <Plus className="h-4 w-4" />
+                  </Button>
+                </div>
+                {fieldErrors.customer && <p className="text-xs text-red-500">{fieldErrors.customer}</p>}
+              </div>
+            )}
+
+            {/* Expense Category */}
+            {(txnType === 'expense' || txnType === 'fuel_expense') && expCats.length > 0 && (
+              <div className="space-y-1">
+                <Label>Category (optional)</Label>
+                <select
+                  className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm"
+                  value={categoryId}
+                  onChange={e => setCategoryId(e.target.value)}
+                >
+                  <option value="">— Select Category —</option>
+                  {expCats.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+              </div>
+            )}
+
+            {/* Amount */}
+            <div className="space-y-1">
+              <Label>Amount (₹) *</Label>
+              <div className="relative">
+                <span className="absolute left-3 top-2.5 text-muted-foreground font-semibold">₹</span>
+                <Input
+                  type="number"
+                  min="1"
+                  placeholder="0"
+                  className={`pl-7 ${fieldErrors.amount ? 'border-red-500' : ''}`}
+                  value={amount}
+                  onChange={e => { setAmount(e.target.value); setFieldErrors(f => ({ ...f, amount: '' })) }}
+                />
+              </div>
+              {fieldErrors.amount && <p className="text-xs text-red-500">{fieldErrors.amount}</p>}
+            </div>
+
+            {/* Date */}
+            <div className="space-y-1">
+              <Label>Date</Label>
+              <Input type="date" value={date} onChange={e => setDate(e.target.value)} />
+            </div>
+
+            {/* Payment Mode */}
+            <div className="space-y-1">
+              <Label>Payment Mode</Label>
+              <select
+                className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm"
+                value={payMode}
+                onChange={e => setPayMode(e.target.value)}
+              >
+                {PAYMENT_MODES.map(m => (
+                  <option key={m} value={m}>{m.charAt(0).toUpperCase() + m.slice(1).replace('_', ' ')}</option>
+                ))}
+              </select>
+            </div>
+
+            {/* Description */}
+            <div className="space-y-1">
+              <Label>Description / Notes (optional)</Label>
+              <Input
+                placeholder="Enter details…"
+                value={desc}
+                onChange={e => setDesc(e.target.value)}
+              />
+            </div>
+
+            <DialogFooter className="flex gap-2 pt-2">
+              <Button variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
+              <Button
+                onClick={handleSave}
+                disabled={saving}
+                className={entryType === 'credit' ? 'bg-green-600 hover:bg-green-700' : 'bg-red-600 hover:bg-red-700'}
+              >
+                {saving ? 'Saving…' : `Save ${entryType === 'credit' ? 'Credit' : 'Debit'} Entry`}
+              </Button>
+            </DialogFooter>
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
+  )
+}

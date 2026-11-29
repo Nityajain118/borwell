@@ -19,6 +19,7 @@ import BillingPage from '@/pages/BillingPage'
 import InvoiceDetailPage from '@/pages/InvoiceDetailPage'
 import PaymentsPage from '@/pages/PaymentsPage'
 import ExpensesPage from '@/pages/ExpensesPage'
+import DailyLedgerPage from '@/pages/DailyLedgerPage'
 import ReportsPage from '@/pages/ReportsPage'
 import SettingsPage from '@/pages/SettingsPage'
 // Developer Super-Admin Panel — hidden route, never linked in the UI
@@ -68,6 +69,7 @@ export default function App() {
         <Route path="billing/:id" element={<ErrorBoundary><InvoiceDetailPage /></ErrorBoundary>} />
         <Route path="payments" element={<ErrorBoundary><PaymentsPage /></ErrorBoundary>} />
         <Route path="expenses" element={<ErrorBoundary><ExpensesPage /></ErrorBoundary>} />
+        <Route path="ledger" element={<ErrorBoundary><DailyLedgerPage /></ErrorBoundary>} />
         <Route path="reports" element={<ErrorBoundary><ReportsPage /></ErrorBoundary>} />
         <Route path="settings" element={<ErrorBoundary><SettingsPage /></ErrorBoundary>} />
       </Route>

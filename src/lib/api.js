@@ -824,3 +824,193 @@ export const dashboardApi = {
     ? ok(store.invoices.filter(i => i.status !== 'paid').slice(0, 10))
     : supabase.from('vw_invoice_summary').select('*').neq('status', 'paid').order('invoice_date', { ascending: false }).limit(10),
 }
+
+// ── Daily Ledger ──────────────────────────────────────────
+export const dailyLedgerApi = {
+  /**
+   * Fetch ALL transactions across the system for the daily ledger view.
+   * Returns a unified list of transactions with: date, description, party, category, debit, credit, source_type, source_id
+   */
+  getAll: async (filters = {}) => {
+    const from = filters.from || null
+    const to   = filters.to   || null
+
+    // Build date filter helper
+    const dateFilter = (q, col) => {
+      if (from) q = q.gte(col, from)
+      if (to)   q = q.lte(col, to)
+      return q
+    }
+
+    // 1. Invoices (Debit — customer owes us)
+    let invQ = supabase.from('invoices')
+      .select('id, invoice_date, invoice_number, final_amount, customer_id, customers(name)')
+      .gt('final_amount', 0)
+      .order('invoice_date', { ascending: false })
+    invQ = dateFilter(invQ, 'invoice_date')
+    const { data: invoices } = await invQ
+
+    // 2. Payments received (Credit — customer paid us)
+    let payQ = supabase.from('payments')
+      .select('id, payment_date, amount, payment_mode, notes, customer_id, invoice_id, payment_type, customers(name), invoices(invoice_number)')
+      .order('payment_date', { ascending: false })
+    payQ = dateFilter(payQ, 'payment_date')
+    const { data: payments } = await payQ
+
+    // 3. Expenses (Debit — we spent money)
+    let expQ = supabase.from('expenses')
+      .select('id, expense_date, amount, description, payment_mode, vehicles(name), expense_categories(name)')
+      .order('expense_date', { ascending: false })
+    expQ = dateFilter(expQ, 'expense_date')
+    const { data: expenses } = await expQ
+
+    // 4. Fuel entries (Debit — we spent on fuel)
+    let fuelQ = supabase.from('fuel_entries')
+      .select('id, entry_date, total_amount, payment_mode, notes, vehicles(name), fuel_suppliers(name)')
+      .order('entry_date', { ascending: false })
+    fuelQ = dateFilter(fuelQ, 'entry_date')
+    const { data: fuel } = await fuelQ
+
+    // 5. Fuel supplier payments (Credit out — we paid the pump/supplier)
+    let fspQ = supabase.from('fuel_supplier_payments')
+      .select('id, payment_date, amount, payment_mode, notes, fuel_suppliers(name)')
+      .order('payment_date', { ascending: false })
+    fspQ = dateFilter(fspQ, 'payment_date')
+    const { data: fsp } = await fspQ
+
+    // Normalize to unified format
+    const rows = []
+
+    for (const inv of (invoices || [])) {
+      rows.push({
+        id: `inv_${inv.id}`,
+        date: inv.invoice_date,
+        description: `Invoice Raised \u2013 ${inv.invoice_number}`,
+        party: inv.customers?.name || '\u2014',
+        category: 'Customer Billing',
+        debit: Number(inv.final_amount),
+        credit: 0,
+        source_type: 'invoice',
+        source_id: inv.id,
+        customer_id: inv.customer_id,
+      })
+    }
+
+    for (const p of (payments || [])) {
+      const isAdv = p.payment_type === 'advance' || !p.invoice_id
+      rows.push({
+        id: `pay_${p.id}`,
+        date: p.payment_date,
+        description: p.notes || (isAdv ? 'Advance Payment' : 'Payment Received'),
+        party: p.customers?.name || '\u2014',
+        category: 'Payment Received',
+        debit: 0,
+        credit: Number(p.amount),
+        source_type: 'payment',
+        source_id: p.id,
+        customer_id: p.customer_id,
+        payment_mode: p.payment_mode,
+      })
+    }
+
+    for (const e of (expenses || [])) {
+      rows.push({
+        id: `exp_${e.id}`,
+        date: e.expense_date,
+        description: e.description || e.expense_categories?.name || 'Expense',
+        party: e.vehicles?.name || '\u2014',
+        category: e.expense_categories?.name || 'Business Expense',
+        debit: Number(e.amount),
+        credit: 0,
+        source_type: 'expense',
+        source_id: e.id,
+        payment_mode: e.payment_mode,
+      })
+    }
+
+    for (const f of (fuel || [])) {
+      rows.push({
+        id: `fuel_${f.id}`,
+        date: f.entry_date,
+        description: f.notes || `Fuel \u2013 ${f.fuel_suppliers?.name || f.vehicles?.name || ''}`,
+        party: f.fuel_suppliers?.name || f.vehicles?.name || '\u2014',
+        category: 'Fuel Expense',
+        debit: Number(f.total_amount),
+        credit: 0,
+        source_type: 'fuel',
+        source_id: f.id,
+        payment_mode: f.payment_mode,
+      })
+    }
+
+    for (const fp of (fsp || [])) {
+      rows.push({
+        id: `fsp_${fp.id}`,
+        date: fp.payment_date,
+        description: fp.notes || `Fuel Supplier Payment \u2013 ${fp.fuel_suppliers?.name || ''}`,
+        party: fp.fuel_suppliers?.name || '\u2014',
+        category: 'Fuel Supplier Payment',
+        debit: Number(fp.amount),
+        credit: 0,
+        source_type: 'fuel_supplier_payment',
+        source_id: fp.id,
+        payment_mode: fp.payment_mode,
+      })
+    }
+
+    // Sort by date descending
+    rows.sort((a, b) => new Date(b.date) - new Date(a.date))
+
+    return { data: rows, error: null }
+  },
+
+  /**
+   * Quick Entry: Create a debit or credit transaction.
+   */
+  createQuickEntry: async (entry) => {
+    const {
+      entry_type,
+      transaction_type,
+      customer_id,
+      amount,
+      description,
+      date,
+      payment_mode,
+      category_id,
+    } = entry
+
+    if (entry_type === 'credit' && transaction_type === 'customer_payment' && customer_id) {
+      const result = await supabase.from('payments').insert({
+        customer_id,
+        invoice_id: null,
+        amount: Number(amount),
+        payment_date: date,
+        payment_mode: payment_mode || 'cash',
+        payment_type: 'regular',
+        notes: description || 'Quick Entry Payment',
+      }).select().single()
+      return result
+    }
+
+    if (entry_type === 'debit' && (transaction_type === 'expense' || transaction_type === 'other_debit')) {
+      const result = await supabase.from('expenses').insert({
+        category_id: category_id || null,
+        expense_date: date,
+        amount: Number(amount),
+        description: description || 'Quick Entry Expense',
+        payment_mode: payment_mode || 'cash',
+      }).select().single()
+      return result
+    }
+
+    // For other types — save as expense with appropriate category
+    const result = await supabase.from('expenses').insert({
+      category_id: category_id || null,
+      expense_date: date,
+      amount: Number(amount),
+      description: description || 'Quick Entry',
+      payment_mode: payment_mode || 'cash',
+    }).select().single()
+    return result
+  },
+}
