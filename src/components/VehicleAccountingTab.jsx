@@ -1,0 +1,457 @@
+import React, { useState, useMemo } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { vehicleAccountingApi } from '@/lib/api'
+import { formatCurrency, formatDate } from '@/lib/format'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Badge } from '@/components/ui/badge'
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import {
+  TrendingUp, TrendingDown, Plus, ChevronDown, ChevronRight,
+  Printer, CheckCircle2, IndianRupee
+} from 'lucide-react'
+import { toast } from 'sonner'
+
+function todayISO() { return new Date().toISOString().split('T')[0] }
+function startOfMonth() { const d = new Date(); d.setDate(1); return d.toISOString().split('T')[0] }
+
+const SVC_KW  = ['depth','drilling','recut','flush','flushing','weld','welding','filter']
+const PIPE_KW = ['pvc','ms pipe','ms 8','ms 9','ms 6','pipe']
+const classifyItem = (name = '') => {
+  const n = name.toLowerCase()
+  if (PIPE_KW.some(k => n.includes(k))) return 'pipe'
+  return 'service'
+}
+
+// ── Summary Card ──────────────────────────────────────────────────────────────
+function SCard({ label, value, color, big }) {
+  const cls = { green:'text-green-500', red:'text-red-500', orange:'text-orange-400', blue:'text-blue-400', '': '' }
+  return (
+    <Card>
+      <CardContent className="p-3">
+        <p className="text-xs text-muted-foreground leading-tight mb-1">{label}</p>
+        <p className={`font-bold ${big ? 'text-base' : 'text-sm'} ${cls[color] || ''}`}>{value}</p>
+      </CardContent>
+    </Card>
+  )
+}
+
+// ── Item-wise Breakdown ───────────────────────────────────────────────────────
+function InvoiceBreakdown({ invoice }) {
+  let lineItems = []
+  try { lineItems = invoice.line_items ? JSON.parse(invoice.line_items) : [] } catch {}
+  const extraCharges = invoice.invoice_charges || []
+
+  return (
+    <div className="bg-muted/20 border-t px-4 py-3 space-y-2">
+      <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Item-wise Breakdown</p>
+      <div className="space-y-1">
+        {lineItems.length === 0 && Number(invoice.basic_amount) > 0 && (
+          <div className="flex justify-between text-xs py-0.5">
+            <div className="flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-green-400 inline-block" />
+              <span>Drilling / Service</span>
+              {invoice.total_depth_ft > 0 && (
+                <span className="text-muted-foreground">{invoice.total_depth_ft} ft × ₹{invoice.rate_per_foot}</span>
+              )}
+            </div>
+            <div className="text-right">
+              <span className="font-semibold">{formatCurrency(invoice.basic_amount)}</span>
+              <span className="text-green-500 ml-1 text-xs">10%</span>
+            </div>
+          </div>
+        )}
+        {lineItems.map((it, i) => {
+          const type = classifyItem(it.name)
+          return (
+            <div key={i} className="flex justify-between text-xs py-0.5">
+              <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                <span className={`w-2 h-2 rounded-full inline-block shrink-0 ${type === 'pipe' ? 'bg-blue-400' : 'bg-green-400'}`} />
+                <span className="truncate">{it.name}</span>
+                {it.qty && <span className="text-muted-foreground shrink-0">{it.qty}{it.unit ? ` ${it.unit}` : ''}{it.rate ? ` × ₹${Number(it.rate).toFixed(0)}` : ''}</span>}
+              </div>
+              <div className="text-right shrink-0 ml-2">
+                <span className="font-semibold">{formatCurrency(it.amount)}</span>
+                <span className={`ml-1 text-xs ${type === 'pipe' ? 'text-blue-400' : 'text-green-500'}`}>{type === 'pipe' ? '100%' : '10%'}</span>
+              </div>
+            </div>
+          )
+        })}
+        {extraCharges.map((c, i) => {
+          const type = classifyItem(c.description)
+          return (
+            <div key={`ec${i}`} className="flex justify-between text-xs py-0.5">
+              <div className="flex items-center gap-1.5">
+                <span className={`w-2 h-2 rounded-full inline-block shrink-0 ${type === 'pipe' ? 'bg-blue-400' : 'bg-green-400'}`} />
+                <span>{c.description}</span>
+              </div>
+              <div className="text-right">
+                <span className="font-semibold">{formatCurrency(c.amount)}</span>
+                <span className={`ml-1 text-xs ${type === 'pipe' ? 'text-blue-400' : 'text-green-500'}`}>{type === 'pipe' ? '100%' : '10%'}</span>
+              </div>
+            </div>
+          )
+        })}
+      </div>
+      {/* Sub-totals */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 pt-2 border-t text-xs">
+        <div><p className="text-muted-foreground">Service Amt</p><p className="font-semibold">{formatCurrency(invoice.serviceAmt)}</p></div>
+        <div><p className="text-muted-foreground">Svc Commission (10%)</p><p className="font-semibold text-green-500">{formatCurrency(invoice.serviceCommission)}</p></div>
+        <div><p className="text-muted-foreground">Pipe Amt</p><p className="font-semibold">{formatCurrency(invoice.pipeAmt)}</p></div>
+        <div><p className="text-muted-foreground">Pipe Share (100%)</p><p className="font-semibold text-blue-400">{formatCurrency(invoice.pipeShare)}</p></div>
+      </div>
+      <div className="flex justify-between text-xs font-bold border-t pt-2">
+        <span className="text-green-600">Company Share: {formatCurrency(invoice.totalCompanyShare)}</span>
+        <span className="text-orange-500">Owner Share: {formatCurrency(invoice.vehicleOwnerShare)}</span>
+      </div>
+    </div>
+  )
+}
+
+// ── Owner Payment Dialog ──────────────────────────────────────────────────────
+function OwnerPaymentDialog({ vehicleId, remainingPayable, onClose, onSuccess }) {
+  const [amount, setAmount] = useState(remainingPayable > 0 ? remainingPayable.toFixed(2) : '')
+  const [date,   setDate]   = useState(todayISO())
+  const [mode,   setMode]   = useState('cash')
+  const [notes,  setNotes]  = useState('')
+  const [saving, setSaving] = useState(false)
+
+  async function handleSave() {
+    if (!amount || isNaN(Number(amount)) || Number(amount) <= 0) { toast.error('Enter a valid amount'); return }
+    setSaving(true)
+    try {
+      const { error } = await vehicleAccountingApi.createOwnerPayment({
+        vehicle_id: vehicleId, amount: Number(amount),
+        payment_date: date, payment_mode: mode, notes: notes || null,
+      })
+      if (error) throw error
+      onSuccess()
+    } catch (e) { toast.error(e.message || 'Failed') } finally { setSaving(false) }
+  }
+
+  return (
+    <Dialog open onOpenChange={onClose}>
+      <DialogContent className="max-w-sm">
+        <DialogHeader><DialogTitle className="flex items-center gap-2"><IndianRupee className="h-5 w-5" />Record Owner Payment</DialogTitle></DialogHeader>
+        <div className="space-y-4 py-2">
+          <div className="p-3 bg-orange-500/10 rounded-lg text-sm flex justify-between">
+            <span className="text-muted-foreground">Remaining Payable</span>
+            <span className="font-bold text-orange-500">{formatCurrency(remainingPayable)}</span>
+          </div>
+          <div className="space-y-1">
+            <Label>Amount (₹) *</Label>
+            <div className="relative"><span className="absolute left-3 top-2.5 text-muted-foreground">₹</span>
+              <Input type="number" className="pl-7" value={amount} onChange={e => setAmount(e.target.value)} />
+            </div>
+          </div>
+          <div className="space-y-1"><Label>Payment Date</Label><Input type="date" value={date} onChange={e => setDate(e.target.value)} /></div>
+          <div className="space-y-1">
+            <Label>Payment Mode</Label>
+            <select className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm" value={mode} onChange={e => setMode(e.target.value)}>
+              {['cash','upi','bank_transfer','cheque','other'].map(m => <option key={m} value={m}>{m.replace(/_/g,' ').replace(/\b\w/g,c=>c.toUpperCase())}</option>)}
+            </select>
+          </div>
+          <div className="space-y-1"><Label>Notes (optional)</Label><Input value={notes} onChange={e => setNotes(e.target.value)} placeholder="Payment notes…" /></div>
+        </div>
+        <DialogFooter className="gap-2">
+          <Button variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
+          <Button onClick={handleSave} disabled={saving} className="bg-green-600 hover:bg-green-700">{saving ? 'Saving…' : 'Record Payment'}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+// ── Main Component ────────────────────────────────────────────────────────────
+export default function VehicleAccountingTab({ vehicleId, vehicleName, fuelEntries = [], expenses = [] }) {
+  const qc = useQueryClient()
+  const [preset, setPreset]       = useState('month')
+  const [customFrom, setCustomFrom] = useState(startOfMonth())
+  const [customTo,   setCustomTo]   = useState(todayISO())
+  const [expanded,   setExpanded]   = useState(null)
+  const [showPayment, setShowPayment] = useState(false)
+
+  const { from, to } = useMemo(() => {
+    const today = todayISO()
+    if (preset === 'today') return { from: today, to: today }
+    if (preset === 'week')  { const d = new Date(); d.setDate(d.getDate() - d.getDay()); return { from: d.toISOString().split('T')[0], to: today } }
+    if (preset === 'month') return { from: startOfMonth(), to: today }
+    if (preset === 'all')   return { from: null, to: null }
+    return { from: customFrom, to: customTo }
+  }, [preset, customFrom, customTo])
+
+  const { data: invoices = [], isLoading } = useQuery({
+    queryKey: ['vehicle-accounting', vehicleId, from, to],
+    queryFn: () => vehicleAccountingApi.getInvoicesByVehicle(vehicleId, { from, to }).then(r => r.data || []),
+  })
+
+  const { data: ownerPayments = [] } = useQuery({
+    queryKey: ['vehicle-owner-payments', vehicleId],
+    queryFn: () => vehicleAccountingApi.getOwnerPayments(vehicleId).then(r => r.data || []),
+  })
+
+  // Date-filter expenses
+  const filtFuel = useMemo(() => fuelEntries.filter(f => (!from || f.entry_date >= from) && (!to || f.entry_date <= to)), [fuelEntries, from, to])
+  const filtExp  = useMemo(() => expenses.filter(e   => (!from || e.expense_date >= from) && (!to || e.expense_date <= to)), [expenses, from, to])
+
+  // Aggregate summary
+  const summary = useMemo(() => {
+    let totalInv=0, totalSvcAmt=0, totalSvcComm=0, totalPipeAmt=0, totalPipeShare=0, totalCoShare=0, totalOwner=0
+    for (const inv of invoices) {
+      totalInv       += Number(inv.final_amount       || 0)
+      totalSvcAmt    += Number(inv.serviceAmt         || 0)
+      totalSvcComm   += Number(inv.serviceCommission  || 0)
+      totalPipeAmt   += Number(inv.pipeAmt            || 0)
+      totalPipeShare += Number(inv.pipeShare          || 0)
+      totalCoShare   += Number(inv.totalCompanyShare  || 0)
+      totalOwner     += Number(inv.vehicleOwnerShare  || 0)
+    }
+    const totalFuel    = filtFuel.reduce((s,f) => s+Number(f.total_amount||0),0)
+    const totalOthExp  = filtExp.reduce((s,e) => s+Number(e.amount||0),0)
+    const totalVehExp  = totalFuel + totalOthExp
+    const netProfit    = totalCoShare - totalVehExp
+    const ownerPaid    = ownerPayments.reduce((s,p) => s+Number(p.amount||0),0)
+    const remaining    = Math.max(0, totalOwner - ownerPaid)
+    return { jobCount:invoices.length, totalInv, totalSvcAmt, totalSvcComm, totalPipeAmt, totalPipeShare,
+             totalCoShare, totalOwner, totalFuel, totalOthExp, totalVehExp, netProfit, ownerPaid, remaining }
+  }, [invoices, filtFuel, filtExp, ownerPayments])
+
+  return (
+    <div className="space-y-5 pb-16">
+      {/* Date Presets */}
+      <div className="flex flex-wrap gap-2 items-center">
+        {[['today','Today'],['week','This Week'],['month','This Month'],['all','All Time'],['custom','Custom']].map(([v,l]) => (
+          <Button key={v} size="sm" variant={preset===v?'default':'outline'} onClick={()=>setPreset(v)}>{l}</Button>
+        ))}
+        {preset==='custom' && (
+          <div className="flex gap-2 items-center flex-wrap">
+            <Input type="date" className="w-32 h-8 text-xs" value={customFrom} onChange={e=>setCustomFrom(e.target.value)} />
+            <span className="text-xs text-muted-foreground">to</span>
+            <Input type="date" className="w-32 h-8 text-xs" value={customTo} onChange={e=>setCustomTo(e.target.value)} />
+          </div>
+        )}
+      </div>
+
+      {/* Summary Cards */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <SCard label="Total Jobs"              value={summary.jobCount}                       />
+        <SCard label="Invoice Revenue"         value={formatCurrency(summary.totalInv)}       color="blue" />
+        <SCard label="Service Commission (10%)" value={formatCurrency(summary.totalSvcComm)} color="green" />
+        <SCard label="Pipe Share (100%)"       value={formatCurrency(summary.totalPipeShare)} color="green" />
+        <SCard label="Total Company Share"     value={formatCurrency(summary.totalCoShare)}   color="green" big />
+        <SCard label="Vehicle Owner Share"     value={formatCurrency(summary.totalOwner)}     color="orange" big />
+        <SCard label="Total Vehicle Expenses"  value={formatCurrency(summary.totalVehExp)}    color="red" />
+        <SCard label="Net Vehicle Profit"      value={formatCurrency(summary.netProfit)}      color={summary.netProfit>=0?'green':'red'} big />
+      </div>
+
+      {/* Settlement Bar */}
+      <Card className="border-primary/20 bg-muted/10">
+        <CardContent className="p-4">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex flex-wrap gap-6">
+              <div><p className="text-xs text-muted-foreground">Owner Share</p><p className="font-bold text-orange-500">{formatCurrency(summary.totalOwner)}</p></div>
+              <div><p className="text-xs text-muted-foreground">Already Paid</p><p className="font-bold text-green-500">{formatCurrency(summary.ownerPaid)}</p></div>
+              <div>
+                <p className="text-xs text-muted-foreground">Remaining</p>
+                <p className={`font-bold ${summary.remaining>0?'text-red-500':'text-green-500'}`}>{formatCurrency(summary.remaining)}</p>
+              </div>
+            </div>
+            <div className="flex gap-2">
+              <Button size="sm" variant="outline" onClick={()=>window.print()} className="gap-1.5"><Printer className="h-4 w-4"/>Print</Button>
+              <Button size="sm" onClick={()=>setShowPayment(true)} className="gap-1.5"><Plus className="h-4 w-4"/>Record Payment</Button>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Sub-tabs */}
+      <Tabs defaultValue="jobs">
+        <TabsList>
+          <TabsTrigger value="jobs">Job Accounting ({invoices.length})</TabsTrigger>
+          <TabsTrigger value="settlement">Settlement</TabsTrigger>
+          <TabsTrigger value="expenses">Expenses</TabsTrigger>
+        </TabsList>
+
+        {/* JOB ACCOUNTING */}
+        <TabsContent value="jobs" className="mt-4">
+          {isLoading && <p className="text-center py-8 text-muted-foreground">Loading…</p>}
+          {!isLoading && invoices.length === 0 && (
+            <p className="text-center py-8 text-muted-foreground">No invoiced jobs found for this period.</p>
+          )}
+          {!isLoading && invoices.length > 0 && (
+            <>
+              {/* Desktop table */}
+              <div className="hidden md:block rounded-lg border overflow-hidden">
+                <table className="w-full text-sm">
+                  <thead className="bg-muted/50">
+                    <tr>
+                      <th className="text-left p-3 font-medium">Date</th>
+                      <th className="text-left p-3 font-medium">Customer</th>
+                      <th className="text-left p-3 font-medium">Village</th>
+                      <th className="text-left p-3 font-medium">Invoice</th>
+                      <th className="text-right p-3 font-medium">Total</th>
+                      <th className="text-right p-3 font-medium text-green-500">Svc Comm</th>
+                      <th className="text-right p-3 font-medium text-blue-400">Pipe Share</th>
+                      <th className="text-right p-3 font-medium text-green-600">Co. Share</th>
+                      <th className="text-right p-3 font-medium text-orange-400">Owner Share</th>
+                      <th className="p-3 w-8"></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {invoices.map(inv => (
+                      <React.Fragment key={inv.id}>
+                        <tr className="border-t hover:bg-muted/30 cursor-pointer transition-colors"
+                            onClick={()=>setExpanded(expanded===inv.id?null:inv.id)}>
+                          <td className="p-3 text-muted-foreground whitespace-nowrap">{formatDate(inv.invoice_date)}</td>
+                          <td className="p-3 font-medium">{inv.customers?.name}</td>
+                          <td className="p-3 text-muted-foreground">{inv.customers?.village}</td>
+                          <td className="p-3"><Badge variant="outline" className="text-xs">{inv.invoice_number||'—'}</Badge></td>
+                          <td className="p-3 text-right font-semibold">{formatCurrency(inv.final_amount)}</td>
+                          <td className="p-3 text-right text-green-500">{formatCurrency(inv.serviceCommission)}</td>
+                          <td className="p-3 text-right text-blue-400">{formatCurrency(inv.pipeShare)}</td>
+                          <td className="p-3 text-right font-bold text-green-600">{formatCurrency(inv.totalCompanyShare)}</td>
+                          <td className="p-3 text-right font-bold text-orange-400">{formatCurrency(inv.vehicleOwnerShare)}</td>
+                          <td className="p-3 text-center">{expanded===inv.id?<ChevronDown className="h-4 w-4"/>:<ChevronRight className="h-4 w-4"/>}</td>
+                        </tr>
+                        {expanded===inv.id && (
+                          <tr><td colSpan={10} className="p-0"><InvoiceBreakdown invoice={inv}/></td></tr>
+                        )}
+                      </React.Fragment>
+                    ))}
+                    <tr className="border-t bg-muted/60 font-bold text-sm">
+                      <td colSpan={4} className="p-3 text-right">Total</td>
+                      <td className="p-3 text-right">{formatCurrency(summary.totalInv)}</td>
+                      <td className="p-3 text-right text-green-500">{formatCurrency(summary.totalSvcComm)}</td>
+                      <td className="p-3 text-right text-blue-400">{formatCurrency(summary.totalPipeShare)}</td>
+                      <td className="p-3 text-right text-green-600">{formatCurrency(summary.totalCoShare)}</td>
+                      <td className="p-3 text-right text-orange-400">{formatCurrency(summary.totalOwner)}</td>
+                      <td></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              {/* Mobile cards */}
+              <div className="md:hidden space-y-3">
+                {invoices.map(inv => (
+                  <Card key={inv.id} className="cursor-pointer" onClick={()=>setExpanded(expanded===inv.id?null:inv.id)}>
+                    <CardContent className="p-4 space-y-2">
+                      <div className="flex justify-between items-start">
+                        <div>
+                          <p className="font-semibold">{inv.customers?.name}</p>
+                          <p className="text-xs text-muted-foreground">{inv.customers?.village} · {formatDate(inv.invoice_date)}</p>
+                          <Badge variant="outline" className="text-xs mt-1">{inv.invoice_number||'—'}</Badge>
+                        </div>
+                        <p className="font-bold">{formatCurrency(inv.final_amount)}</p>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2 text-xs pt-1 border-t">
+                        <div><p className="text-muted-foreground">Svc Comm</p><p className="font-semibold text-green-500">{formatCurrency(inv.serviceCommission)}</p></div>
+                        <div><p className="text-muted-foreground">Pipe Share</p><p className="font-semibold text-blue-400">{formatCurrency(inv.pipeShare)}</p></div>
+                        <div><p className="text-muted-foreground">Owner Share</p><p className="font-semibold text-orange-400">{formatCurrency(inv.vehicleOwnerShare)}</p></div>
+                      </div>
+                      {expanded===inv.id && <InvoiceBreakdown invoice={inv}/>}
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            </>
+          )}
+        </TabsContent>
+
+        {/* SETTLEMENT */}
+        <TabsContent value="settlement" className="mt-4">
+          <div className="space-y-3">
+            <div className="grid grid-cols-3 gap-3 mb-4">
+              <Card className="border-orange-500/20 bg-orange-500/5"><CardContent className="p-3 text-center">
+                <p className="text-xs text-muted-foreground">Owner Share</p>
+                <p className="font-bold text-orange-500">{formatCurrency(summary.totalOwner)}</p>
+              </CardContent></Card>
+              <Card className="border-green-500/20 bg-green-500/5"><CardContent className="p-3 text-center">
+                <p className="text-xs text-muted-foreground">Total Paid</p>
+                <p className="font-bold text-green-500">{formatCurrency(summary.ownerPaid)}</p>
+              </CardContent></Card>
+              <Card className={summary.remaining>0?'border-red-500/20 bg-red-500/5':'border-green-500/20 bg-green-500/5'}><CardContent className="p-3 text-center">
+                <p className="text-xs text-muted-foreground">Remaining</p>
+                <p className={`font-bold ${summary.remaining>0?'text-red-500':'text-green-500'}`}>{formatCurrency(summary.remaining)}</p>
+              </CardContent></Card>
+            </div>
+            {ownerPayments.length===0
+              ? <p className="text-center py-8 text-muted-foreground">No payments recorded yet. Click "Record Payment" above.</p>
+              : ownerPayments.map(p=>(
+                <Card key={p.id}><CardContent className="p-4 flex items-center justify-between gap-4">
+                  <div>
+                    <p className="font-semibold text-green-600">{formatCurrency(p.amount)}</p>
+                    <p className="text-xs text-muted-foreground">{formatDate(p.payment_date)} · {p.payment_mode?.replace(/_/g,' ')}</p>
+                    {p.notes&&<p className="text-xs text-muted-foreground">{p.notes}</p>}
+                  </div>
+                  <CheckCircle2 className="h-5 w-5 text-green-500 shrink-0"/>
+                </CardContent></Card>
+              ))
+            }
+          </div>
+        </TabsContent>
+
+        {/* EXPENSES */}
+        <TabsContent value="expenses" className="mt-4">
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-3">
+              <Card className="border-orange-500/20 bg-orange-500/5"><CardContent className="p-3 text-center">
+                <p className="text-xs text-muted-foreground">Fuel</p>
+                <p className="font-bold text-orange-500">{formatCurrency(summary.totalFuel)}</p>
+              </CardContent></Card>
+              <Card className="border-red-500/20 bg-red-500/5"><CardContent className="p-3 text-center">
+                <p className="text-xs text-muted-foreground">Other Expenses</p>
+                <p className="font-bold text-red-500">{formatCurrency(summary.totalOthExp)}</p>
+              </CardContent></Card>
+            </div>
+            <div className="rounded-lg border overflow-hidden">
+              <div className="p-3 bg-muted/50 font-semibold text-sm">Fuel Entries</div>
+              {filtFuel.length===0
+                ? <p className="p-4 text-sm text-muted-foreground">No fuel entries for this period.</p>
+                : filtFuel.map(f=>(
+                  <div key={f.id} className="p-3 border-t flex justify-between text-sm">
+                    <div>
+                      <p>{f.quantity_litres}L @ ₹{f.rate_per_litre}/L</p>
+                      <p className="text-xs text-muted-foreground">{formatDate(f.entry_date)}</p>
+                    </div>
+                    <p className="font-semibold text-orange-500">{formatCurrency(f.total_amount)}</p>
+                  </div>
+                ))
+              }
+            </div>
+            <div className="rounded-lg border overflow-hidden">
+              <div className="p-3 bg-muted/50 font-semibold text-sm">Other Expenses</div>
+              {filtExp.length===0
+                ? <p className="p-4 text-sm text-muted-foreground">No expenses for this period.</p>
+                : filtExp.map(e=>(
+                  <div key={e.id} className="p-3 border-t flex justify-between text-sm">
+                    <div>
+                      <p>{e.description||e.expense_categories?.name||'Expense'}</p>
+                      <p className="text-xs text-muted-foreground">{formatDate(e.expense_date)}</p>
+                    </div>
+                    <p className="font-semibold text-red-500">{formatCurrency(e.amount)}</p>
+                  </div>
+                ))
+              }
+            </div>
+          </div>
+        </TabsContent>
+      </Tabs>
+
+      {showPayment && (
+        <OwnerPaymentDialog
+          vehicleId={vehicleId}
+          remainingPayable={summary.remaining}
+          onClose={()=>setShowPayment(false)}
+          onSuccess={()=>{
+            setShowPayment(false)
+            qc.invalidateQueries({queryKey:['vehicle-owner-payments',vehicleId]})
+            toast.success('Payment recorded!')
+          }}
+        />
+      )}
+    </div>
+  )
+}

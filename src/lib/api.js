@@ -825,6 +825,83 @@ export const dashboardApi = {
     : supabase.from('vw_invoice_summary').select('*').neq('status', 'paid').order('invoice_date', { ascending: false }).limit(10),
 }
 
+// ── Vehicle Accounting ────────────────────────────────────
+// Commission rules:
+//   Services (Depth/Recut/Flush/Weld/Filter): 10% → company
+//   Pipes (PVC 8/9", MS 8/9", MS 6/6.5"):    100% → company
+const _SVC_KW  = ['depth', 'drilling', 'recut', 'flush', 'flushing', 'weld', 'welding', 'filter', 'borewell service']
+const _PIPE_KW = ['pvc', 'ms pipe', 'ms 8', 'ms 9', 'ms 6', 'pipe']
+
+const _isService = (n = '') => { const s = n.toLowerCase(); return _SVC_KW.some(k => s.includes(k)) }
+const _isPipe    = (n = '') => { const s = n.toLowerCase(); return _PIPE_KW.some(k => s.includes(k)) }
+
+export function calcCommission(invoice) {
+  let lineItems = []
+  try { lineItems = invoice.line_items ? JSON.parse(invoice.line_items) : [] } catch {}
+  const extraCharges = invoice.invoice_charges || []
+
+  let serviceAmt = 0, pipeAmt = 0
+
+  if (lineItems.length > 0) {
+    for (const it of lineItems) {
+      const amt = Number(it.amount || 0)
+      if (_isPipe(it.name))         pipeAmt    += amt
+      else                          serviceAmt += amt   // depth + all services
+    }
+  } else if (invoice.basic_amount) {
+    serviceAmt += Number(invoice.basic_amount)          // single-rate invoice
+  }
+
+  for (const c of extraCharges) {
+    const amt = Number(c.amount || 0)
+    if (_isPipe(c.description)) pipeAmt    += amt
+    else                        serviceAmt += amt
+  }
+
+  const serviceCommission = serviceAmt * 0.10
+  const pipeShare         = pipeAmt
+  const totalCompanyShare = serviceCommission + pipeShare
+  const vehicleOwnerShare = (serviceAmt + pipeAmt) - totalCompanyShare  // = serviceAmt * 0.90
+  return { serviceAmt, pipeAmt, serviceCommission, pipeShare, totalCompanyShare, vehicleOwnerShare }
+}
+
+export const vehicleAccountingApi = {
+  getInvoicesByVehicle: async (vehicleId, filters = {}) => {
+    try {
+      let q = supabase
+        .from('invoices')
+        .select('*, customers(name, village, mobile), borewell_jobs(job_number, location, job_date), invoice_charges(*), payments(amount)')
+        .eq('vehicle_id', vehicleId)
+        .order('invoice_date', { ascending: false })
+      if (filters.from) q = q.gte('invoice_date', filters.from)
+      if (filters.to)   q = q.lte('invoice_date', filters.to)
+      const { data, error } = await q
+      if (error) return { data: [], error }
+      const enriched = (data || []).map(inv => {
+        const comm      = calcCommission(inv)
+        const totalPaid = (inv.payments || []).reduce((s, p) => s + Number(p.amount || 0), 0)
+        return { ...inv, ...comm, totalPaid, balanceDue: Math.max(0, Number(inv.final_amount) - totalPaid) }
+      })
+      return { data: enriched, error: null }
+    } catch (e) { return { data: [], error: e } }
+  },
+
+  getOwnerPayments: async (vehicleId) => {
+    try {
+      const { data, error } = await supabase
+        .from('vehicle_owner_payments')
+        .select('*')
+        .eq('vehicle_id', vehicleId)
+        .order('payment_date', { ascending: false })
+      if (error) return { data: [], error: null }   // table may not exist yet
+      return { data: data || [], error: null }
+    } catch { return { data: [], error: null } }
+  },
+
+  createOwnerPayment: (data) =>
+    supabase.from('vehicle_owner_payments').insert(data).select().single(),
+}
+
 // ── Daily Ledger ──────────────────────────────────────────
 export const dailyLedgerApi = {
   /**

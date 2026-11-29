@@ -9,7 +9,8 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { ArrowLeft, Truck, Wrench, Fuel, Package, Receipt, IndianRupee } from 'lucide-react'
+import { ArrowLeft, Truck, Wrench, Fuel, Package, Receipt, IndianRupee, Calculator } from 'lucide-react'
+import VehicleAccountingTab from '@/components/VehicleAccountingTab'
 import { useLang } from '@/contexts/LangContext'
 import { t } from '@/lib/i18n'
 
@@ -84,6 +85,7 @@ export default function VehicleDetailPage() {
           <TabsTrigger value="fuel"><Fuel className="h-4 w-4 mr-1" />Fuel ({fuelEntries.length})</TabsTrigger>
           <TabsTrigger value="pipes"><Package className="h-4 w-4 mr-1" />Pipes</TabsTrigger>
           <TabsTrigger value="expenses"><Receipt className="h-4 w-4 mr-1" />Expenses ({expenses.length})</TabsTrigger>
+          <TabsTrigger value="accounting"><Calculator className="h-4 w-4 mr-1" />Accounting</TabsTrigger>
         </TabsList>
 
         <TabsContent value="jobs" className="mt-4 space-y-3">
@@ -146,6 +148,10 @@ export default function VehicleDetailPage() {
               <Badge variant="outline">{e.payment_mode}</Badge>
             </CardContent></Card>
           ))}
+        </TabsContent>
+
+        <TabsContent value="accounting" className="mt-4">
+          <VehicleAccountingTab vehicleId={id} vehicleName={vehicle?.name} fuelEntries={fuelEntries} expenses={expenses} />
         </TabsContent>
       </Tabs>
     </div>
