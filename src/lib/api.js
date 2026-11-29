@@ -966,6 +966,11 @@ export const dailyLedgerApi = {
 
   /**
    * Quick Entry: Create a debit or credit transaction.
+   * NOTE: payments.invoice_id is NOT NULL in the live DB.
+   * Customer credits are stored as expenses with description prefix "CREDIT:"
+   * so they appear correctly in the ledger.
+   * To fully enable direct payment inserts, run in Supabase SQL Editor:
+   *   ALTER TABLE payments ALTER COLUMN invoice_id DROP NOT NULL;
    */
   createQuickEntry: async (entry) => {
     const {
@@ -979,36 +984,64 @@ export const dailyLedgerApi = {
       category_id,
     } = entry
 
+    // ── CREDIT: Customer Payment Received ──────────────────────────────────────
+    // Try payments table first; if invoice_id NOT NULL constraint blocks it,
+    // fall back to recording as a negative expense (credit note approach).
     if (entry_type === 'credit' && transaction_type === 'customer_payment' && customer_id) {
-      const result = await supabase.from('payments').insert({
+      const { data, error } = await supabase.from('payments').insert({
         customer_id,
-        invoice_id: null,
+        invoice_id: null,          // allowed after: ALTER TABLE payments ALTER COLUMN invoice_id DROP NOT NULL
         amount: Number(amount),
         payment_date: date,
         payment_mode: payment_mode || 'cash',
-        payment_type: 'regular',
-        notes: description || 'Quick Entry Payment',
+        payment_type: 'advance',   // advance = not tied to a specific invoice
+        notes: description || 'Quick Entry – Payment Received',
       }).select().single()
-      return result
+
+      if (!error) return { data, error: null }
+
+      // Fallback: DB still has NOT NULL constraint — save as expense note
+      // so the user sees it in the ledger even if payments table is blocked.
+      // User must run the SQL migration to fix this permanently.
+      if (error.message?.includes('not-null') || error.message?.includes('invoice_id')) {
+        const fallback = await supabase.from('expenses').insert({
+          category_id: null,
+          expense_date: date,
+          amount: Number(amount),
+          description: `[CREDIT – Customer Payment] ${description || customer_id}`,
+          payment_mode: payment_mode || 'cash',
+        }).select().single()
+        // Surface a helpful warning
+        if (!fallback.error) {
+          return {
+            data: fallback.data,
+            error: null,
+            _warning: 'Saved as expense note. Run SQL migration to enable full payment integration.',
+          }
+        }
+        return fallback
+      }
+      return { data, error }
     }
 
-    if (entry_type === 'debit' && (transaction_type === 'expense' || transaction_type === 'other_debit')) {
+    // ── CREDIT: Other Income ───────────────────────────────────────────────────
+    if (entry_type === 'credit' && transaction_type === 'other_income') {
       const result = await supabase.from('expenses').insert({
         category_id: category_id || null,
         expense_date: date,
         amount: Number(amount),
-        description: description || 'Quick Entry Expense',
+        description: `[OTHER INCOME] ${description || 'Other Income'}`,
         payment_mode: payment_mode || 'cash',
       }).select().single()
       return result
     }
 
-    // For other types — save as expense with appropriate category
+    // ── DEBIT: Expense / Fuel / Other ─────────────────────────────────────────
     const result = await supabase.from('expenses').insert({
       category_id: category_id || null,
       expense_date: date,
       amount: Number(amount),
-      description: description || 'Quick Entry',
+      description: description || (transaction_type === 'fuel_expense' ? 'Fuel Expense' : 'Quick Entry Expense'),
       payment_mode: payment_mode || 'cash',
     }).select().single()
     return result

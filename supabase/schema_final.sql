@@ -294,7 +294,7 @@ CREATE TABLE IF NOT EXISTS invoice_charges (
 -- ============================================================
 CREATE TABLE IF NOT EXISTS payments (
   id           UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-  invoice_id   UUID NOT NULL REFERENCES invoices(id),
+  invoice_id   UUID REFERENCES invoices(id),          -- nullable: advance/quick payments may not have an invoice
   customer_id  UUID NOT NULL REFERENCES customers(id),
   payment_date DATE NOT NULL,
   amount       NUMERIC(12,2) NOT NULL CHECK (amount > 0),

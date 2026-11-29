@@ -465,7 +465,7 @@ function QuickEntryDialog({ onClose, onSuccess }) {
 
   return (
     <Dialog open onOpenChange={onClose}>
-      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+      <DialogContent className="max-w-lg w-full overflow-hidden flex flex-col" style={{ maxHeight: '90vh' }}>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             {step === 'new_customer' ? (
@@ -477,7 +477,7 @@ function QuickEntryDialog({ onClose, onSuccess }) {
         </DialogHeader>
 
         {step === 'new_customer' ? (
-          <div className="space-y-4 py-2">
+          <div className="space-y-4 py-2 overflow-y-auto flex-1 pr-1">
             <p className="text-sm text-muted-foreground">
               Fill minimum details. Customer will be added to your Customer List automatically.
             </p>
@@ -501,7 +501,7 @@ function QuickEntryDialog({ onClose, onSuccess }) {
             </DialogFooter>
           </div>
         ) : (
-          <div className="space-y-4 py-2">
+          <div className="space-y-4 py-2 overflow-y-auto flex-1 pr-1">
             {/* Entry Type Toggle */}
             <div className="space-y-1">
               <Label>Entry Type</Label>
@@ -543,7 +543,7 @@ function QuickEntryDialog({ onClose, onSuccess }) {
 
             {/* Customer */}
             {(entryType === 'credit' || txnType === 'customer_payment') && (
-              <div className="space-y-1 relative">
+              <div className="space-y-1">
                 <Label>Customer</Label>
                 <div className="flex gap-2">
                   <div className="relative flex-1">
@@ -556,17 +556,17 @@ function QuickEntryDialog({ onClose, onSuccess }) {
                         setShowDropdown(true)
                       }}
                       onFocus={() => setShowDropdown(true)}
+                      onBlur={() => setTimeout(() => setShowDropdown(false), 200)}
                       className={fieldErrors.customer ? 'border-red-500' : ''}
                     />
-                    {showDropdown && customerSearch && !selectedCustomer && (
-                      <div className="absolute top-full left-0 right-0 mt-1 bg-popover border rounded-md shadow-lg z-50 max-h-48 overflow-y-auto">
-                        {filteredCustomers.length === 0 && (
-                          <div className="p-3 text-sm text-muted-foreground">No customer found</div>
-                        )}
+                    {showDropdown && customerSearch && !selectedCustomer && filteredCustomers.length > 0 && (
+                      <div className="absolute top-full left-0 right-0 mt-1 bg-popover border rounded-md shadow-xl z-[9999] max-h-44 overflow-y-auto">
                         {filteredCustomers.map(c => (
                           <button
                             key={c.id}
+                            type="button"
                             className="w-full text-left px-3 py-2 text-sm hover:bg-muted transition-colors"
+                            onMouseDown={e => e.preventDefault()}
                             onClick={() => {
                               setCustomerId(c.id)
                               setCustomerSearch(c.name)
@@ -579,10 +579,16 @@ function QuickEntryDialog({ onClose, onSuccess }) {
                         ))}
                       </div>
                     )}
+                    {showDropdown && customerSearch && !selectedCustomer && filteredCustomers.length === 0 && (
+                      <div className="absolute top-full left-0 right-0 mt-1 bg-popover border rounded-md shadow-xl z-[9999] p-3 text-sm text-muted-foreground">
+                        No customer found — click <strong>+</strong> to add new
+                      </div>
+                    )}
                   </div>
                   <Button
                     size="sm"
                     variant="outline"
+                    type="button"
                     onClick={() => { setStep('new_customer'); setShowDropdown(false) }}
                     title="Add new customer"
                   >
