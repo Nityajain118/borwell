@@ -1,5 +1,4 @@
-import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react'
-import ReactDOM from 'react-dom'
+import React, { useState, useMemo } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { dailyLedgerApi, customersApi, expensesApi } from '@/lib/api'
 import { formatCurrency, formatDate } from '@/lib/format'
@@ -422,35 +421,6 @@ function QuickEntryDialog({ onClose, onSuccess }) {
   const [saving, setSaving]       = useState(false)
   const [fieldErrors, setFieldErrors] = useState({})
 
-  // Ref + rect for the customer input — used to portal-position the dropdown
-  // outside the modal's overflow-y-auto container (which clips absolute children)
-  const customerInputRef  = useRef(null)
-  const [dropdownRect, setDropdownRect] = useState(null)
-
-  // Recalculate the input's screen position whenever the dropdown should open
-  const openDropdown = useCallback(() => {
-    if (customerInputRef.current) {
-      setDropdownRect(customerInputRef.current.getBoundingClientRect())
-    }
-    setShowDropdown(true)
-  }, [])
-
-  // Keep rect in sync while the dropdown is open (handles modal scroll / resize)
-  useEffect(() => {
-    if (!showDropdown) return
-    function recalc() {
-      if (customerInputRef.current) {
-        setDropdownRect(customerInputRef.current.getBoundingClientRect())
-      }
-    }
-    window.addEventListener('scroll', recalc, true)
-    window.addEventListener('resize', recalc)
-    return () => {
-      window.removeEventListener('scroll', recalc, true)
-      window.removeEventListener('resize', recalc)
-    }
-  }, [showDropdown])
-
   // New customer fields
   const [ncName,    setNcName]    = useState('')
   const [ncMobile,  setNcMobile]  = useState('')
@@ -691,17 +661,17 @@ function QuickEntryDialog({ onClose, onSuccess }) {
               <div className="space-y-1">
                 <Label>Customer</Label>
                 <div className="flex gap-2">
-                  {/* Wrapper — ref measured to place the portal dropdown */}
-                  <div className="relative flex-1" ref={customerInputRef}>
+                  {/* Customer search input */}
+                  <div className="flex-1">
                     <Input
                       placeholder={selectedCustomer ? selectedCustomer.name : 'Search customer…'}
                       value={selectedCustomer ? selectedCustomer.name : customerSearch}
                       onChange={e => {
                         setCustomerSearch(e.target.value)
                         setCustomerId('')
-                        openDropdown()
+                        setShowDropdown(true)
                       }}
-                      onFocus={openDropdown}
+                      onFocus={() => setShowDropdown(true)}
                       onBlur={() => setTimeout(() => setShowDropdown(false), 200)}
                       className={fieldErrors.customer ? 'border-red-500' : ''}
                       autoComplete="off"
@@ -735,18 +705,9 @@ function QuickEntryDialog({ onClose, onSuccess }) {
                   </div>
                 )}
 
-                {/* ── Portal dropdown — renders into document.body, escaping modal overflow ── */}
-                {showDropdown && customerSearch && !selectedCustomer && dropdownRect && ReactDOM.createPortal(
-                  <div
-                    style={{
-                      position: 'fixed',
-                      top:   dropdownRect.bottom + 4,
-                      left:  dropdownRect.left,
-                      width: dropdownRect.width,
-                      zIndex: 99999,
-                    }}
-                    className="bg-popover border border-border rounded-md shadow-2xl max-h-64 overflow-y-auto"
-                  >
+                {/* ── Inline dropdown — pushes Amount field down, no overlap ── */}
+                {showDropdown && customerSearch && !selectedCustomer && (
+                  <div className="mt-1 border border-border rounded-md shadow-lg bg-popover max-h-56 overflow-y-auto">
                     {filteredCustomers.length === 0 ? (
                       <div className="p-3 text-sm text-muted-foreground">
                         No customer found — click <strong>+</strong> to add new
@@ -765,17 +726,17 @@ function QuickEntryDialog({ onClose, onSuccess }) {
                             setShowDropdown(false)
                           }}
                         >
-                          <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-center justify-between gap-3">
                             <div className="min-w-0 flex-1">
-                              <p className="font-semibold text-sm leading-snug truncate">{c.name}</p>
+                              <p className="font-semibold text-sm leading-snug">{c.name}</p>
                               {(c.mobile || c.village) && (
-                                <p className="text-xs text-muted-foreground mt-0.5 leading-snug">
+                                <p className="text-xs text-muted-foreground mt-0.5">
                                   {[c.mobile, c.village].filter(Boolean).join(' · ')}
                                 </p>
                               )}
                             </div>
                             {outstanding !== null && (
-                              <span className={`text-xs font-semibold shrink-0 mt-0.5 ${outstanding > 0 ? 'text-orange-500' : 'text-green-600'}`}>
+                              <span className={`text-xs font-semibold shrink-0 ${outstanding > 0 ? 'text-orange-500' : 'text-green-600'}`}>
                                 {outstanding > 0 ? `₹${outstanding.toLocaleString('en-IN')} due` : '✓ Clear'}
                               </span>
                             )}
@@ -783,8 +744,7 @@ function QuickEntryDialog({ onClose, onSuccess }) {
                         </button>
                       )
                     })}
-                  </div>,
-                  document.body
+                  </div>
                 )}
               </div>
             )}
