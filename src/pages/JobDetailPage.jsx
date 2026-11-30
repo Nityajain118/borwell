@@ -85,14 +85,40 @@ function AssignVehicleDialog({ open, onClose, job, vehicles, drivers, onSave, lo
 // (Centralized in src/lib/drilling.js — imported above)
 
 const DEFAULT_MATERIALS = [
-  { name: 'Drilling', qty: '', unit: 'ft', rate: '', amount: '' },
-  { name: 'PVC 8" C-60 Pipe', qty: '', unit: 'ft', rate: '', amount: '' },
-  { name: 'PVC 9" Pipe', qty: '', unit: 'ft', rate: '', amount: '' },
-  { name: 'Casing 6" MS', qty: '', unit: 'ft', rate: '', amount: '' },
-  { name: 'Filter', qty: '', unit: 'nos', rate: '', amount: '' },
-  { name: 'Welding', qty: '', unit: 'nos', rate: '', amount: '' },
-  { name: 'Additional Work', qty: '', unit: 'nos', rate: '', amount: '' },
+  { name: 'Depth',      qty: '', unit: 'ft',  rate: '', amount: '' }, // always auto-synced from Rate & Charges
+  { name: 'Recutting',  qty: '', unit: 'ft',  rate: '', amount: '' },
+  { name: 'Flushing',   qty: '', unit: 'ft',  rate: '', amount: '' },
+  { name: 'Welding',    qty: '', unit: 'nos', rate: '', amount: '' },
+  { name: 'Filter',     qty: '', unit: 'nos', rate: '', amount: '' },
+  { name: 'PVC 8"',     qty: '', unit: 'ft',  rate: '', amount: '' },
+  { name: 'PVC 9"',     qty: '', unit: 'ft',  rate: '', amount: '' },
+  { name: 'MS 8/9"',    qty: '', unit: 'ft',  rate: '', amount: '' },
+  { name: 'MS 6"',      qty: '', unit: 'ft',  rate: '', amount: '' },
+  { name: 'MS 6.5"',    qty: '', unit: 'ft',  rate: '', amount: '' },
+  { name: 'Casing',     qty: '', unit: 'ft',  rate: '', amount: '' },
+  { name: 'Additional', qty: '', unit: 'nos', rate: '', amount: '' },
 ]
+
+// ─── Helpers for Depth row (auto-synced with Rate & Charges) ──
+function isDepthRow(item) {
+  const n = (item.name || '').toLowerCase().trim()
+  return n === 'depth' || n === 'drilling'
+}
+
+// Ensure Depth row is always at index 0; add it if missing.
+function normalizeLineItems(savedItems) {
+  if (!savedItems || savedItems.length === 0) return DEFAULT_MATERIALS.map(m => ({ ...m }))
+  const depthIdx = savedItems.findIndex(it => isDepthRow(it))
+  if (depthIdx === -1) {
+    // No depth row — prepend a blank one
+    return [{ name: 'Depth', qty: '', unit: 'ft', rate: '', amount: '' }, ...savedItems]
+  }
+  if (depthIdx === 0) return [...savedItems]
+  // Move depth row to front
+  const result = [...savedItems]
+  const [depthRow] = result.splice(depthIdx, 1)
+  return [depthRow, ...result]
+}
 
 // ─── Drilling Details Modal (tabbed) ─────────────────────────
 function DrillDetailsModal({ open, onClose, job, onSave, loading, markComplete }) {
@@ -113,7 +139,7 @@ function DrillDetailsModal({ open, onClose, job, onSave, loading, markComplete }
 
   // Tab 3: Materials
   const [lineItems, setLineItems] = useState(() => {
-    try { return job?.materials ? JSON.parse(job.materials) : DEFAULT_MATERIALS.map(m => ({ ...m })) }
+    try { return normalizeLineItems(job?.materials ? JSON.parse(job.materials) : null) }
     catch { return DEFAULT_MATERIALS.map(m => ({ ...m })) }
   })
   const [discount, setDiscount] = useState(job?.discount || '')
@@ -129,9 +155,12 @@ function DrillDetailsModal({ open, onClose, job, onSave, loading, markComplete }
   })
   const slabErrors = rateMode === 'slabs' ? validateSlabs(slabs) : []
 
-  const grandTotal =
-    lineItems.reduce((s, item) => s + (parseFloat(item.qty) || 0) * (parseFloat(item.rate) || 0), 0) -
-    (parseFloat(discount) || 0)
+  // Depth row is always valued at drillingAmount (from Rate & Charges) — never qty×rate.
+  // All other material rows use qty×rate.
+  const materialsSubtotal = lineItems
+    .filter(item => !isDepthRow(item))
+    .reduce((s, item) => s + (parseFloat(item.qty) || 0) * (parseFloat(item.rate) || 0), 0)
+  const grandTotal = drillingAmount + materialsSubtotal - (parseFloat(discount) || 0)
 
   // Slab helpers
   function updateSlab(idx, key, val) {
@@ -149,6 +178,25 @@ function DrillDetailsModal({ open, onClose, job, onSave, loading, markComplete }
 
   function handleSave() {
     if (markComplete && !totalDepth) { toast.error('Total depth is required to mark as completed'); return }
+
+    // Always sync the Depth row with Rate & Charges before saving so the
+    // persisted JSON stays consistent (BillingPage re-derives drilling from
+    // job.drilling_amount / rate_slabs, but keeping materials in sync avoids
+    // confusion when the job is viewed later).
+    const normalizedItems = lineItems.map(item => {
+      if (!isDepthRow(item)) return item
+      if (rateMode === 'single') {
+        return { ...item, name: 'Depth', qty: String(depth || ''), unit: 'ft', rate: String(parseFloat(singleRate) || ''), amount: String(drillingAmount) }
+      }
+      if (rateMode === 'slabs') {
+        // Store effective average rate for reference; actual breakdown lives in rate_slabs
+        const effectiveRate = depth > 0 ? drillingAmount / depth : 0
+        return { ...item, name: 'Depth', qty: String(depth || ''), unit: 'ft', rate: String(Number(effectiveRate.toFixed(4))), amount: String(drillingAmount) }
+      }
+      // manual mode
+      return { ...item, name: 'Depth', qty: '1', unit: 'job', rate: String(drillingAmount), amount: String(drillingAmount) }
+    })
+
     onSave({
       drilling_start_date: drillingStartDate || null,
       completion_date:     completionDate || null,
@@ -160,7 +208,7 @@ function DrillDetailsModal({ open, onClose, job, onSave, loading, markComplete }
       drilling_rate:       parseFloat(singleRate) || null,
       drilling_amount:     drillingAmount || null,
       rate_slabs:          JSON.stringify(slabs),
-      materials:           JSON.stringify(lineItems),
+      materials:           JSON.stringify(normalizedItems),
       discount:            parseFloat(discount) || 0,
       ...(markComplete ? { status: 'completed' } : {}),
     })
@@ -322,6 +370,11 @@ function DrillDetailsModal({ open, onClose, job, onSave, loading, markComplete }
 
             {/* ── Tab 3: Materials ── */}
             <TabsContent value="materials" className="space-y-4 px-1">
+              {/* Info banner */}
+              <div className="rounded-md bg-blue-50 border border-blue-200 px-3 py-2 text-xs text-blue-700">
+                💡 <strong>Depth</strong> is auto-calculated from Rate &amp; Charges tab ({rateMode === 'slabs' ? 'Multiple Slabs' : rateMode === 'manual' ? 'Manual Amount' : 'Single Rate'}).
+                Enter quantities and rates for pipes, services and other materials below.
+              </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead>
@@ -336,28 +389,48 @@ function DrillDetailsModal({ open, onClose, job, onSave, loading, markComplete }
                   </thead>
                   <tbody className="space-y-1">
                     {lineItems.map((item, idx) => {
-                      const amt = (parseFloat(item.qty) || 0) * (parseFloat(item.rate) || 0)
+                      const isDepth = isDepthRow(item)
+                      // Depth row is ALWAYS drillingAmount — never qty×rate
+                      const amt = isDepth
+                        ? drillingAmount
+                        : (parseFloat(item.qty) || 0) * (parseFloat(item.rate) || 0)
                       return (
-                        <tr key={idx} className="border-b border-muted/50">
+                        <tr key={idx} className={`border-b border-muted/50 ${isDepth ? 'bg-blue-50/50 dark:bg-blue-900/10' : ''}`}>
                           <td className="py-1 pr-2">
-                            <Input value={item.name} onChange={e => updateItem(idx, 'name', e.target.value)} placeholder="Item name" className="h-8" />
+                            {isDepth
+                              ? <span className="text-sm font-semibold pl-2 text-blue-700 flex items-center gap-1">
+                                  Depth <span className="text-xs font-normal text-blue-500">(auto)</span>
+                                </span>
+                              : <Input value={item.name} onChange={e => updateItem(idx, 'name', e.target.value)} placeholder="Item name" className="h-8" />
+                            }
                           </td>
                           <td className="py-1 pr-2">
-                            <Input type="number" step="0.01" value={item.qty} onChange={e => updateItem(idx, 'qty', e.target.value)} placeholder="0" className="h-8" />
+                            {isDepth
+                              ? <span className="text-sm pl-2 text-muted-foreground">{totalDepth || '—'}</span>
+                              : <Input type="number" step="0.01" value={item.qty} onChange={e => updateItem(idx, 'qty', e.target.value)} placeholder="0" className="h-8" />
+                            }
                           </td>
                           <td className="py-1 pr-2">
-                            <Input value={item.unit} onChange={e => updateItem(idx, 'unit', e.target.value)} placeholder="ft" className="h-8" />
+                            {isDepth
+                              ? <span className="text-sm pl-2 text-muted-foreground">ft</span>
+                              : <Input value={item.unit} onChange={e => updateItem(idx, 'unit', e.target.value)} placeholder="ft" className="h-8" />
+                            }
                           </td>
                           <td className="py-1 pr-2">
-                            <Input type="number" step="0.01" value={item.rate} onChange={e => updateItem(idx, 'rate', e.target.value)} placeholder="0" className="h-8" />
+                            {isDepth
+                              ? <span className="text-xs pl-2 text-blue-500 italic">↑ Rate &amp; Charges</span>
+                              : <Input type="number" step="0.01" value={item.rate} onChange={e => updateItem(idx, 'rate', e.target.value)} placeholder="0" className="h-8" />
+                            }
                           </td>
                           <td className="py-1 pr-2">
-                            <span className="font-medium">₹{amt.toFixed(2)}</span>
+                            <span className={`font-medium ${isDepth ? 'text-blue-700' : ''}`}>₹{amt.toFixed(2)}</span>
                           </td>
                           <td className="py-1">
-                            <button type="button" onClick={() => removeItem(idx)} className="text-red-400 hover:text-red-600">
-                              <Trash2 className="h-4 w-4" />
-                            </button>
+                            {!isDepth && (
+                              <button type="button" onClick={() => removeItem(idx)} className="text-red-400 hover:text-red-600">
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            )}
                           </td>
                         </tr>
                       )
