@@ -141,11 +141,16 @@ export default function DailyLedgerPage() {
     const map = {}
     for (const r of rows) {
       if (!r.customer_id) continue
-      if (!map[r.customer_id]) map[r.customer_id] = { name: r.party, debit: 0, credit: 0 }
-      map[r.customer_id].debit  += r.debit  || 0
-      map[r.customer_id].credit += r.credit || 0
+      if (!map[r.customer_id]) map[r.customer_id] = { name: r.party, billed: 0, paid: 0 }
+      // Invoices = billed amount; Payments = paid amount
+      if (r.source_type === 'invoice') map[r.customer_id].billed += r.credit || 0
+      if (r.source_type === 'payment') map[r.customer_id].paid   += r.credit || 0
     }
-    return Object.values(map).sort((a, b) => (b.debit - b.credit) - (a.debit - a.credit))
+    return Object.values(map).map(c => ({
+      ...c,
+      debit:  c.billed, // "Total Billed" shown in Debit column of Customer Summary
+      credit: c.paid,   // "Total Paid"   shown in Credit column
+    })).sort((a, b) => (b.billed - b.paid) - (a.billed - a.paid))
   }, [rows])
 
   return (
@@ -350,8 +355,8 @@ export default function DailyLedgerPage() {
               <thead className="bg-muted/50">
                 <tr>
                   <th className="text-left p-3 font-medium">Customer</th>
-                  <th className="text-right p-3 font-medium text-red-400">Total Billed (Dr)</th>
-                  <th className="text-right p-3 font-medium text-green-400">Total Paid (Cr)</th>
+                  <th className="text-right p-3 font-medium text-blue-400">Total Billed</th>
+                  <th className="text-right p-3 font-medium text-green-400">Total Paid</th>
                   <th className="text-right p-3 font-medium">Outstanding</th>
                 </tr>
               </thead>
@@ -362,12 +367,12 @@ export default function DailyLedgerPage() {
                   </tr>
                 )}
                 {customerSummary.map((c, i) => {
-                  const outstanding = c.debit - c.credit
+                  const outstanding = c.billed - c.paid
                   return (
                     <tr key={i} className="border-t hover:bg-muted/30">
                       <td className="p-3 font-medium">{c.name}</td>
-                      <td className="p-3 text-right text-red-400">{formatCurrency(c.debit)}</td>
-                      <td className="p-3 text-right text-green-500">{formatCurrency(c.credit)}</td>
+                      <td className="p-3 text-right text-blue-400">{formatCurrency(c.billed)}</td>
+                      <td className="p-3 text-right text-green-500">{formatCurrency(c.paid)}</td>
                       <td className={`p-3 text-right font-semibold ${outstanding > 0 ? 'text-orange-400' : 'text-green-500'}`}>
                         {formatCurrency(Math.abs(outstanding))}
                         {outstanding <= 0 && <span className="text-xs ml-1">(settled)</span>}

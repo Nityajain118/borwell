@@ -919,7 +919,7 @@ export const dailyLedgerApi = {
       return q
     }
 
-    // 1. Invoices (Debit — customer owes us)
+    // 1. Invoices (Credit — we earned income by billing the customer)
     let invQ = supabase.from('invoices')
       .select('id, invoice_date, invoice_number, final_amount, customer_id, customers(name)')
       .gt('final_amount', 0)
@@ -965,8 +965,8 @@ export const dailyLedgerApi = {
         description: `Invoice Raised \u2013 ${inv.invoice_number}`,
         party: inv.customers?.name || '\u2014',
         category: 'Customer Billing',
-        debit: Number(inv.final_amount),
-        credit: 0,
+        debit: 0,
+        credit: Number(inv.final_amount),
         source_type: 'invoice',
         source_id: inv.id,
         customer_id: inv.customer_id,
