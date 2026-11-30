@@ -102,7 +102,7 @@ const DEFAULT_MATERIALS = [
 // ─── Helpers for Depth row (auto-synced with Rate & Charges) ──
 function isDepthRow(item) {
   const n = (item.name || '').toLowerCase().trim()
-  return n === 'depth' || n === 'drilling'
+  return n === 'depth' || n.startsWith('drill')
 }
 
 // Ensure Depth row is always at index 0; add it if missing.

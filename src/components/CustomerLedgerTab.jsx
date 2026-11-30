@@ -395,138 +395,82 @@ export default function CustomerLedgerTab({ customer }) {
             </div>
           ) : (
             <>
-              {/* Desktop Table */}
-              <div className="hidden md:block overflow-x-auto">
-                <div className="flex items-center justify-between px-4 py-2.5 bg-muted/60 border-b text-xs font-medium text-muted-foreground">
-                  <span className="w-24">Date</span>
-                  <span className="flex-1">Particulars</span>
-                  <span className="w-32">Reference</span>
-                  <span className="w-28 text-right">Debit (Dr)</span>
-                  <span className="w-28 text-right">Credit (Cr)</span>
-                  <span className="w-32 text-right">Balance</span>
+              {/* Account Statement — single horizontally-scrollable table for ALL screen sizes */}
+              <div className="overflow-x-auto w-full" style={{ WebkitOverflowScrolling: 'touch' }}>
+                {/* Header row */}
+                <div className="flex items-center bg-muted/60 border-b text-xs font-medium text-muted-foreground" style={{ minWidth: '640px' }}>
+                  <span className="px-3 py-2.5 w-24 shrink-0">Date</span>
+                  <span className="px-3 py-2.5 flex-1 min-w-[160px]">Particulars</span>
+                  <span className="px-3 py-2.5 w-28 shrink-0">Reference</span>
+                  <span className="px-3 py-2.5 w-28 shrink-0 text-right">Debit (Dr)</span>
+                  <span className="px-3 py-2.5 w-28 shrink-0 text-right">Credit (Cr)</span>
+                  <span className="px-3 py-2.5 w-32 shrink-0 text-right">Balance</span>
                 </div>
                 {/* Opening balance row */}
                 {summary.openingBalance !== 0 && (
-                  <div className="flex items-center px-4 py-2 border-b bg-muted/30 text-xs text-muted-foreground">
-                    <span className="w-24">—</span>
-                    <span className="flex-1 font-medium">Opening Balance (B/F)</span>
-                    <span className="w-32">—</span>
-                    <span className="w-28" />
-                    <span className="w-28" />
-                    <span className={`w-32 text-right font-semibold ${summary.openingBalance > 0 ? 'text-red-600' : 'text-green-600'}`}>
+                  <div className="flex items-center border-b bg-muted/30 text-xs text-muted-foreground" style={{ minWidth: '640px' }}>
+                    <span className="px-3 py-2 w-24 shrink-0">—</span>
+                    <span className="px-3 py-2 flex-1 min-w-[160px] font-medium">Opening Balance (B/F)</span>
+                    <span className="px-3 py-2 w-28 shrink-0">—</span>
+                    <span className="px-3 py-2 w-28 shrink-0" />
+                    <span className="px-3 py-2 w-28 shrink-0" />
+                    <span className={`px-3 py-2 w-32 shrink-0 text-right font-semibold ${summary.openingBalance > 0 ? 'text-red-600' : 'text-green-600'}`}>
                       {formatCurrency(Math.abs(summary.openingBalance))}
                       <span className="text-[10px] ml-1">{summary.openingBalance > 0 ? 'Dr' : 'Cr'}</span>
                     </span>
                   </div>
                 )}
-                <tbody className="block">
-                  {displayEntries.map(entry => (
-                    <tr key={entry.id} className="flex items-start border-b hover:bg-muted/20 transition-colors px-4 py-2.5 text-sm">
-                      <td className="w-24 text-xs text-muted-foreground shrink-0">{formatDate(entry.date)}</td>
-                      <td className="flex-1 min-w-0 pr-2">
-                        <div className="flex items-center gap-2">
-                          {entry.type === 'debit'
-                            ? <ArrowUpRight className="h-3.5 w-3.5 text-red-500 shrink-0" />
-                            : <ArrowDownLeft className="h-3.5 w-3.5 text-green-500 shrink-0" />}
-                          <span className="font-medium truncate">{entry.particulars}</span>
-                          {entry.is_advance && <Badge variant="outline" className="text-[9px] px-1 py-0 text-purple-600 border-purple-300">ADV</Badge>}
-                        </div>
-                        {entry.job_ref && <p className="text-xs text-muted-foreground ml-5">{entry.job_ref}</p>}
-                        {entry.payment_mode && <p className="text-xs text-muted-foreground ml-5 capitalize">{entry.payment_mode}</p>}
-                      </td>
-                      <td className="w-32 text-xs text-muted-foreground font-mono">{entry.reference}</td>
-                      <td className="w-28 text-right font-medium text-red-600">
-                        {entry.debit > 0 ? formatCurrency(entry.debit) : <Minus className="h-3 w-3 text-muted-foreground ml-auto" />}
-                      </td>
-                      <td className="w-28 text-right font-medium text-green-600">
-                        {entry.credit > 0 ? formatCurrency(entry.credit) : <Minus className="h-3 w-3 text-muted-foreground ml-auto" />}
-                      </td>
-                      <td className="w-32 text-right">
-                        <div className="flex items-center justify-end gap-1">
-                          <span className={`font-bold ${
-                            entry.running_balance > 0 ? 'text-red-600' :
-                            entry.running_balance < 0 ? 'text-green-600' : 'text-muted-foreground'
-                          }`}>
-                            {formatCurrency(Math.abs(entry.running_balance))}
-                          </span>
-                          {entry.running_balance > 0 && <span className="text-[10px] font-bold text-red-500 bg-red-50 dark:bg-red-950/60 rounded px-1">Dr</span>}
-                          {entry.running_balance < 0 && <span className="text-[10px] font-bold text-green-600 bg-green-50 dark:bg-green-950/60 rounded px-1">Cr</span>}
-                          {entry.running_balance === 0 && <Minus className="h-3 w-3 text-muted-foreground" />}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-                {displayEntries.length > 0 && (
-                  <tfoot className="block">
-                    <tr className="flex border-t-2 bg-muted/40 font-semibold px-4 py-2.5 text-sm">
-                      <td className="w-24" />
-                      <td className="flex-1 font-bold">Total</td>
-                      <td className="w-32" />
-                      <td className="w-28 text-right text-red-600">{formatCurrency(summary.totalDebit)}</td>
-                      <td className="w-28 text-right text-green-600">{formatCurrency(summary.totalCredit)}</td>
-                      <td className="w-32 text-right">
-                        <div className="flex items-center justify-end gap-1">
-                          <span className={summary.closingBalance > 0 ? 'text-red-600' : summary.closingBalance < 0 ? 'text-green-600' : ''}>
-                            {formatCurrency(Math.abs(summary.closingBalance))}
-                          </span>
-                          {summary.closingBalance > 0 && <span className="text-[10px] font-bold text-red-500 bg-red-50 dark:bg-red-950/60 rounded px-1">Dr</span>}
-                          {summary.closingBalance < 0 && <span className="text-[10px] font-bold text-green-600 bg-green-50 dark:bg-green-950/60 rounded px-1">Cr</span>}
-                        </div>
-                      </td>
-                    </tr>
-                  </tfoot>
-                )}
-              </div>
-
-              {/* Mobile cards */}
-              <div className="md:hidden divide-y">
+                {/* Transaction rows */}
                 {displayEntries.map(entry => (
-                  <div key={entry.id} className="p-4">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
+                  <div key={entry.id} className="flex items-start border-b hover:bg-muted/20 transition-colors text-sm" style={{ minWidth: '640px' }}>
+                    <span className="px-3 py-2.5 w-24 shrink-0 text-xs text-muted-foreground whitespace-nowrap">{formatDate(entry.date)}</span>
+                    <div className="px-3 py-2.5 flex-1 min-w-[160px]">
+                      <div className="flex items-center gap-1.5">
                         {entry.type === 'debit'
-                          ? <div className="shrink-0 w-7 h-7 rounded-full bg-red-100 dark:bg-red-950/40 flex items-center justify-center"><ArrowUpRight className="h-4 w-4 text-red-600" /></div>
-                          : <div className="shrink-0 w-7 h-7 rounded-full bg-green-100 dark:bg-green-950/40 flex items-center justify-center"><ArrowDownLeft className="h-4 w-4 text-green-600" /></div>}
-                        <div className="min-w-0">
-                          <p className="font-medium text-sm truncate">{entry.particulars}</p>
-                          <p className="text-xs text-muted-foreground">{formatDate(entry.date)}</p>
-                          <p className="text-xs text-muted-foreground font-mono">{entry.reference}</p>
-                          {entry.payment_mode && <p className="text-xs text-muted-foreground capitalize">{entry.payment_mode}</p>}
-                          {entry.is_advance && <Badge variant="outline" className="text-[9px] px-1 py-0 text-purple-600 border-purple-300 mt-1">Advance</Badge>}
-                        </div>
+                          ? <ArrowUpRight className="h-3.5 w-3.5 text-red-500 shrink-0" />
+                          : <ArrowDownLeft className="h-3.5 w-3.5 text-green-500 shrink-0" />}
+                        <span className="font-medium">{entry.particulars}</span>
+                        {entry.is_advance && <Badge variant="outline" className="text-[9px] px-1 py-0 text-purple-600 border-purple-300">ADV</Badge>}
                       </div>
-                      <div className="text-right shrink-0">
-                        {entry.debit > 0 && <p className="font-bold text-red-600">{formatCurrency(entry.debit)}</p>}
-                        {entry.credit > 0 && <p className="font-bold text-green-600">{formatCurrency(entry.credit)}</p>}
-                        <div className="flex items-center justify-end gap-1 mt-1">
-                          <span className="text-xs text-muted-foreground">Bal:</span>
-                          <span className={`text-xs font-bold ${
-                            entry.running_balance > 0 ? 'text-red-600' :
-                            entry.running_balance < 0 ? 'text-green-600' : 'text-muted-foreground'
-                          }`}>
-                            {formatCurrency(Math.abs(entry.running_balance))}
-                            {entry.running_balance > 0 ? ' Dr' : entry.running_balance < 0 ? ' Cr' : ''}
-                          </span>
-                        </div>
-                      </div>
+                      {entry.job_ref && <p className="text-xs text-muted-foreground ml-5">{entry.job_ref}</p>}
+                      {entry.payment_mode && <p className="text-xs text-muted-foreground ml-5 capitalize">{entry.payment_mode}</p>}
                     </div>
+                    <span className="px-3 py-2.5 w-28 shrink-0 text-xs text-muted-foreground font-mono">{entry.reference}</span>
+                    <span className="px-3 py-2.5 w-28 shrink-0 text-right font-medium text-red-600">
+                      {entry.debit > 0 ? formatCurrency(entry.debit) : <Minus className="h-3 w-3 text-muted-foreground ml-auto" />}
+                    </span>
+                    <span className="px-3 py-2.5 w-28 shrink-0 text-right font-medium text-green-600">
+                      {entry.credit > 0 ? formatCurrency(entry.credit) : <Minus className="h-3 w-3 text-muted-foreground ml-auto" />}
+                    </span>
+                    <span className="px-3 py-2.5 w-32 shrink-0 text-right">
+                      <div className="flex items-center justify-end gap-1">
+                        <span className={`font-bold ${entry.running_balance > 0 ? 'text-red-600' : entry.running_balance < 0 ? 'text-green-600' : 'text-muted-foreground'}`}>
+                          {formatCurrency(Math.abs(entry.running_balance))}
+                        </span>
+                        {entry.running_balance > 0 && <span className="text-[10px] font-bold text-red-500 bg-red-50 dark:bg-red-950/60 rounded px-1">Dr</span>}
+                        {entry.running_balance < 0 && <span className="text-[10px] font-bold text-green-600 bg-green-50 dark:bg-green-950/60 rounded px-1">Cr</span>}
+                        {entry.running_balance === 0 && <Minus className="h-3 w-3 text-muted-foreground" />}
+                      </div>
+                    </span>
                   </div>
                 ))}
-                {/* Mobile closing total */}
+                {/* Total row */}
                 {displayEntries.length > 0 && (
-                  <div className="p-4 bg-muted/40 flex items-center justify-between font-semibold">
-                    <div className="text-sm space-y-0.5">
-                      <p className="text-red-600">Dr: {formatCurrency(summary.totalDebit)}</p>
-                      <p className="text-green-600">Cr: {formatCurrency(summary.totalCredit)}</p>
-                    </div>
-                    <div className="text-right">
-                      <p className="text-xs text-muted-foreground">Closing Balance</p>
-                      <p className={`font-bold ${summary.closingBalance > 0 ? 'text-red-600' : summary.closingBalance < 0 ? 'text-green-600' : ''}`}>
-                        {formatCurrency(Math.abs(summary.closingBalance))}
-                        {summary.closingBalance > 0 ? ' Dr' : summary.closingBalance < 0 ? ' Cr' : ''}
-                      </p>
-                    </div>
+                  <div className="flex border-t-2 bg-muted/40 font-semibold text-sm" style={{ minWidth: '640px' }}>
+                    <span className="px-3 py-2.5 w-24 shrink-0" />
+                    <span className="px-3 py-2.5 flex-1 min-w-[160px] font-bold">Total</span>
+                    <span className="px-3 py-2.5 w-28 shrink-0" />
+                    <span className="px-3 py-2.5 w-28 shrink-0 text-right text-red-600">{formatCurrency(summary.totalDebit)}</span>
+                    <span className="px-3 py-2.5 w-28 shrink-0 text-right text-green-600">{formatCurrency(summary.totalCredit)}</span>
+                    <span className="px-3 py-2.5 w-32 shrink-0 text-right">
+                      <div className="flex items-center justify-end gap-1">
+                        <span className={summary.closingBalance > 0 ? 'text-red-600' : summary.closingBalance < 0 ? 'text-green-600' : ''}>
+                          {formatCurrency(Math.abs(summary.closingBalance))}
+                        </span>
+                        {summary.closingBalance > 0 && <span className="text-[10px] font-bold text-red-500 bg-red-50 dark:bg-red-950/60 rounded px-1">Dr</span>}
+                        {summary.closingBalance < 0 && <span className="text-[10px] font-bold text-green-600 bg-green-50 dark:bg-green-950/60 rounded px-1">Cr</span>}
+                      </div>
+                    </span>
                   </div>
                 )}
               </div>

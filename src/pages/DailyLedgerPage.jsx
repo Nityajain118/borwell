@@ -17,6 +17,51 @@ import { toast } from 'sonner'
 import { supabase } from '@/lib/supabase'
 import LoadingSpinner from '@/components/LoadingSpinner'
 
+// ── Allocate a payment across the customer's unpaid invoices (oldest-first) ──
+// Returns array of { invoice_id, amount } allocations.
+async function allocatePaymentToInvoices(customerId, totalAmount) {
+  const { data: invoices, error } = await supabase
+    .from('invoices')
+    .select('id, final_amount, payments(amount)')
+    .eq('customer_id', customerId)
+    .neq('status', 'cancelled')
+    .order('invoice_date', { ascending: true })
+
+  if (error || !invoices || invoices.length === 0) {
+    return [{ invoice_id: null, amount: totalAmount }]
+  }
+
+  const outstanding = invoices.map(inv => {
+    const paid = (inv.payments || []).reduce((s, p) => s + Number(p.amount || 0), 0)
+    return { id: inv.id, outstanding: Math.max(0, Number(inv.final_amount) - paid) }
+  }).filter(x => x.outstanding > 0.01)
+
+  if (outstanding.length === 0) return [{ invoice_id: null, amount: totalAmount }]
+
+  const allocations = []
+  let remaining = totalAmount
+  for (const inv of outstanding) {
+    if (remaining <= 0) break
+    const apply = Math.min(remaining, inv.outstanding)
+    allocations.push({ invoice_id: inv.id, amount: Number(apply.toFixed(2)) })
+    remaining -= apply
+  }
+  if (remaining > 0.01) allocations.push({ invoice_id: null, amount: Number(remaining.toFixed(2)) })
+  return allocations
+}
+
+// ── Sync invoice status after payment ─────────────────────────────────────────
+async function syncInvoiceStatus(invoiceId) {
+  if (!invoiceId) return
+  const { data: inv } = await supabase
+    .from('invoices').select('id, final_amount, payments(amount)').eq('id', invoiceId).single()
+  if (!inv) return
+  const totalPaid = (inv.payments || []).reduce((s, p) => s + Number(p.amount || 0), 0)
+  const outstanding = Math.max(0, Number(inv.final_amount) - totalPaid)
+  const newStatus = outstanding < 0.01 ? 'paid' : totalPaid > 0.01 ? 'partially_paid' : 'unpaid'
+  await supabase.from('invoices').update({ status: newStatus }).eq('id', invoiceId)
+}
+
 // ── Date helpers ──────────────────────────────────────────────────────────────
 function todayISO() { return new Date().toISOString().split('T')[0] }
 function startOfMonth() {
@@ -345,8 +390,14 @@ export default function DailyLedgerPage() {
             qc.invalidateQueries({ queryKey: ['daily-ledger'] })
             qc.invalidateQueries({ queryKey: ['dashboard-summary'] })
             qc.invalidateQueries({ queryKey: ['customers'] })
+            qc.invalidateQueries({ queryKey: ['customers-summary'] })
             qc.invalidateQueries({ queryKey: ['payments'] })
             qc.invalidateQueries({ queryKey: ['expenses'] })
+            qc.invalidateQueries({ queryKey: ['customer-ledger'] })
+            qc.invalidateQueries({ queryKey: ['customer-invoices'] })
+            qc.invalidateQueries({ queryKey: ['customer-payments'] })
+            qc.invalidateQueries({ queryKey: ['customer-summary'] })
+            qc.invalidateQueries({ queryKey: ['invoices'] })
           }}
         />
       )}
@@ -379,6 +430,21 @@ function QuickEntryDialog({ onClose, onSuccess }) {
     queryKey: ['customers'],
     queryFn: () => customersApi.getAll().then(r => r.data || []),
   })
+
+  // Fetch customer summaries to get real outstanding balances
+  const { data: customerSummaries = [] } = useQuery({
+    queryKey: ['customers-summary'],
+    queryFn: () => customersApi.getSummary().then(r => r.data || []),
+  })
+
+  // Build a map: customer_id → outstanding balance
+  const outstandingMap = useMemo(() => {
+    const map = {}
+    for (const c of customerSummaries) {
+      map[c.id] = Number(c.outstanding || 0)
+    }
+    return map
+  }, [customerSummaries])
 
   const { data: expCats = [] } = useQuery({
     queryKey: ['expense-categories'],
@@ -443,6 +509,55 @@ function QuickEntryDialog({ onClose, onSuccess }) {
 
     setSaving(true)
     try {
+      // ── CREDIT: Customer Payment Received ──────────────────────────────────
+      // Allocate to outstanding invoices (oldest first) instead of a plain advance.
+      // This keeps Customer Ledger, Invoice Paid Amount, and Payments tab in sync.
+      if (entryType === 'credit' && txnType === 'customer_payment' && customerId) {
+        const totalAmt = Number(amount)
+
+        // Determine allocations
+        const allocations = await allocatePaymentToInvoices(customerId, totalAmt)
+
+        // Insert one payment row per allocation
+        const insertRows = allocations.map(alloc => ({
+          customer_id:  customerId,
+          invoice_id:   alloc.invoice_id,
+          amount:       alloc.amount,
+          payment_date: date,
+          payment_mode: payMode,
+          payment_type: alloc.invoice_id ? 'regular' : 'advance',
+          notes:        desc.trim() || (alloc.invoice_id ? 'Payment received via Quick Entry' : 'Advance payment via Quick Entry'),
+        }))
+
+        const { error: insertErr } = await supabase.from('payments').insert(insertRows)
+        if (insertErr) {
+          // If invoice_id NOT NULL constraint still present, fall back to full advance
+          if (insertErr.message?.includes('not-null') || insertErr.message?.includes('invoice_id')) {
+            // invoice_id NOT NULL constraint still present — omit the column entirely (advance)
+            const { error: advErr } = await supabase.from('payments').insert({
+              customer_id:  customerId,
+              amount:       totalAmt,
+              payment_date: date,
+              payment_mode: payMode,
+              payment_type: 'advance',
+              notes:        desc.trim() || 'Quick Entry – advance payment (run SQL migration for full invoice sync)',
+            })
+            if (advErr) throw advErr
+            toast.warning('Payment saved as advance. Run the Supabase SQL migration to enable invoice auto-linking.')
+          } else {
+            throw insertErr
+          }
+        } else {
+          // Sync invoice statuses for all allocated invoices
+          await Promise.all(allocations.map(a => syncInvoiceStatus(a.invoice_id)))
+          toast.success('Payment saved and invoice(s) updated!')
+        }
+
+        onSuccess()
+        return
+      }
+
+      // ── All other entry types go through dailyLedgerApi ───────────────────
       const { error } = await dailyLedgerApi.createQuickEntry({
         entry_type: entryType,
         transaction_type: txnType,
@@ -560,23 +675,39 @@ function QuickEntryDialog({ onClose, onSuccess }) {
                       className={fieldErrors.customer ? 'border-red-500' : ''}
                     />
                     {showDropdown && customerSearch && !selectedCustomer && filteredCustomers.length > 0 && (
-                      <div className="absolute top-full left-0 right-0 mt-1 bg-popover border rounded-md shadow-xl z-[9999] max-h-44 overflow-y-auto">
-                        {filteredCustomers.map(c => (
-                          <button
-                            key={c.id}
-                            type="button"
-                            className="w-full text-left px-3 py-2 text-sm hover:bg-muted transition-colors"
-                            onMouseDown={e => e.preventDefault()}
-                            onClick={() => {
-                              setCustomerId(c.id)
-                              setCustomerSearch(c.name)
-                              setShowDropdown(false)
-                            }}
-                          >
-                            <div className="font-medium">{c.name}</div>
-                            <div className="text-xs text-muted-foreground">{c.mobile} · {c.village}</div>
-                          </button>
-                        ))}
+                      <div className="absolute top-full left-0 right-0 mt-1 bg-popover border rounded-md shadow-xl z-[9999] max-h-64 overflow-y-auto">
+                        {filteredCustomers.map(c => {
+                          const outstanding = outstandingMap[c.id] ?? null
+                          return (
+                            <button
+                              key={c.id}
+                              type="button"
+                              className="w-full text-left px-3 py-2.5 hover:bg-muted transition-colors border-b border-muted/40 last:border-0"
+                              onMouseDown={e => e.preventDefault()}
+                              onClick={() => {
+                                setCustomerId(c.id)
+                                setCustomerSearch(c.name)
+                                setShowDropdown(false)
+                              }}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-sm leading-tight">{c.name}</p>
+                                  {(c.mobile || c.village) && (
+                                    <p className="text-xs text-muted-foreground mt-0.5 leading-tight">
+                                      {[c.mobile, c.village].filter(Boolean).join(' · ')}
+                                    </p>
+                                  )}
+                                </div>
+                                {outstanding !== null && (
+                                  <span className={`text-xs font-semibold shrink-0 mt-0.5 ${outstanding > 0 ? 'text-orange-500' : 'text-green-600'}`}>
+                                    {outstanding > 0 ? `₹${outstanding.toLocaleString('en-IN')} due` : '✓ Clear'}
+                                  </span>
+                                )}
+                              </div>
+                            </button>
+                          )
+                        })}
                       </div>
                     )}
                     {showDropdown && customerSearch && !selectedCustomer && filteredCustomers.length === 0 && (
@@ -596,6 +727,21 @@ function QuickEntryDialog({ onClose, onSuccess }) {
                   </Button>
                 </div>
                 {fieldErrors.customer && <p className="text-xs text-red-500">{fieldErrors.customer}</p>}
+                {/* Show selected customer's outstanding balance */}
+                {selectedCustomer && outstandingMap[selectedCustomer.id] !== undefined && (
+                  <div className="flex items-center gap-2 mt-1 px-2 py-1.5 rounded-md bg-muted/50 text-xs">
+                    <span className="text-muted-foreground">{selectedCustomer.name}</span>
+                    {(selectedCustomer.mobile || selectedCustomer.village) && (
+                      <span className="text-muted-foreground">·  {[selectedCustomer.mobile, selectedCustomer.village].filter(Boolean).join(' · ')}</span>
+                    )}
+                    <span className="ml-auto font-semibold">
+                      Outstanding:{' '}
+                      <span className={outstandingMap[selectedCustomer.id] > 0 ? 'text-orange-500' : 'text-green-600'}>
+                        {formatCurrency(outstandingMap[selectedCustomer.id])}
+                      </span>
+                    </span>
+                  </div>
+                )}
               </div>
             )}
 

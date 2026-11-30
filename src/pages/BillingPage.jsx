@@ -133,7 +133,7 @@ function buildLineItemsFromJob(job) {
     // charges (single rate, slabs, or manual). The Materials tab is for PIPE and
     // other physical materials only. Including a "Drilling" materials row alongside
     // a Rate & Charges drilling row always causes double-counting.
-    if (drillingAmt > 0 && (name === 'drilling' || name === 'depth')) {
+    if (drillingAmt > 0 && (name === 'drilling' || name === 'depth' || name.startsWith('drill'))) {
       return  // always skip — Rate & Charges tab owns the drilling line
     }
 
