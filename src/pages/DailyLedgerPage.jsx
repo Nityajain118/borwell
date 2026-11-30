@@ -1,4 +1,5 @@
-import React, { useState, useMemo } from 'react'
+import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react'
+import ReactDOM from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { dailyLedgerApi, customersApi, expensesApi } from '@/lib/api'
 import { formatCurrency, formatDate } from '@/lib/format'
@@ -421,6 +422,35 @@ function QuickEntryDialog({ onClose, onSuccess }) {
   const [saving, setSaving]       = useState(false)
   const [fieldErrors, setFieldErrors] = useState({})
 
+  // Ref + rect for the customer input — used to portal-position the dropdown
+  // outside the modal's overflow-y-auto container (which clips absolute children)
+  const customerInputRef  = useRef(null)
+  const [dropdownRect, setDropdownRect] = useState(null)
+
+  // Recalculate the input's screen position whenever the dropdown should open
+  const openDropdown = useCallback(() => {
+    if (customerInputRef.current) {
+      setDropdownRect(customerInputRef.current.getBoundingClientRect())
+    }
+    setShowDropdown(true)
+  }, [])
+
+  // Keep rect in sync while the dropdown is open (handles modal scroll / resize)
+  useEffect(() => {
+    if (!showDropdown) return
+    function recalc() {
+      if (customerInputRef.current) {
+        setDropdownRect(customerInputRef.current.getBoundingClientRect())
+      }
+    }
+    window.addEventListener('scroll', recalc, true)
+    window.addEventListener('resize', recalc)
+    return () => {
+      window.removeEventListener('scroll', recalc, true)
+      window.removeEventListener('resize', recalc)
+    }
+  }, [showDropdown])
+
   // New customer fields
   const [ncName,    setNcName]    = useState('')
   const [ncMobile,  setNcMobile]  = useState('')
@@ -661,60 +691,21 @@ function QuickEntryDialog({ onClose, onSuccess }) {
               <div className="space-y-1">
                 <Label>Customer</Label>
                 <div className="flex gap-2">
-                  <div className="relative flex-1">
+                  {/* Wrapper — ref measured to place the portal dropdown */}
+                  <div className="relative flex-1" ref={customerInputRef}>
                     <Input
                       placeholder={selectedCustomer ? selectedCustomer.name : 'Search customer…'}
                       value={selectedCustomer ? selectedCustomer.name : customerSearch}
                       onChange={e => {
                         setCustomerSearch(e.target.value)
                         setCustomerId('')
-                        setShowDropdown(true)
+                        openDropdown()
                       }}
-                      onFocus={() => setShowDropdown(true)}
+                      onFocus={openDropdown}
                       onBlur={() => setTimeout(() => setShowDropdown(false), 200)}
                       className={fieldErrors.customer ? 'border-red-500' : ''}
+                      autoComplete="off"
                     />
-                    {showDropdown && customerSearch && !selectedCustomer && filteredCustomers.length > 0 && (
-                      <div className="absolute top-full left-0 right-0 mt-1 bg-popover border rounded-md shadow-xl z-[9999] max-h-64 overflow-y-auto">
-                        {filteredCustomers.map(c => {
-                          const outstanding = outstandingMap[c.id] ?? null
-                          return (
-                            <button
-                              key={c.id}
-                              type="button"
-                              className="w-full text-left px-3 py-2.5 hover:bg-muted transition-colors border-b border-muted/40 last:border-0"
-                              onMouseDown={e => e.preventDefault()}
-                              onClick={() => {
-                                setCustomerId(c.id)
-                                setCustomerSearch(c.name)
-                                setShowDropdown(false)
-                              }}
-                            >
-                              <div className="flex items-start justify-between gap-2">
-                                <div className="min-w-0">
-                                  <p className="font-semibold text-sm leading-tight">{c.name}</p>
-                                  {(c.mobile || c.village) && (
-                                    <p className="text-xs text-muted-foreground mt-0.5 leading-tight">
-                                      {[c.mobile, c.village].filter(Boolean).join(' · ')}
-                                    </p>
-                                  )}
-                                </div>
-                                {outstanding !== null && (
-                                  <span className={`text-xs font-semibold shrink-0 mt-0.5 ${outstanding > 0 ? 'text-orange-500' : 'text-green-600'}`}>
-                                    {outstanding > 0 ? `₹${outstanding.toLocaleString('en-IN')} due` : '✓ Clear'}
-                                  </span>
-                                )}
-                              </div>
-                            </button>
-                          )
-                        })}
-                      </div>
-                    )}
-                    {showDropdown && customerSearch && !selectedCustomer && filteredCustomers.length === 0 && (
-                      <div className="absolute top-full left-0 right-0 mt-1 bg-popover border rounded-md shadow-xl z-[9999] p-3 text-sm text-muted-foreground">
-                        No customer found — click <strong>+</strong> to add new
-                      </div>
-                    )}
                   </div>
                   <Button
                     size="sm"
@@ -727,12 +718,13 @@ function QuickEntryDialog({ onClose, onSuccess }) {
                   </Button>
                 </div>
                 {fieldErrors.customer && <p className="text-xs text-red-500">{fieldErrors.customer}</p>}
-                {/* Show selected customer's outstanding balance */}
+
+                {/* Selected customer info pill */}
                 {selectedCustomer && outstandingMap[selectedCustomer.id] !== undefined && (
                   <div className="flex items-center gap-2 mt-1 px-2 py-1.5 rounded-md bg-muted/50 text-xs">
                     <span className="text-muted-foreground">{selectedCustomer.name}</span>
                     {(selectedCustomer.mobile || selectedCustomer.village) && (
-                      <span className="text-muted-foreground">·  {[selectedCustomer.mobile, selectedCustomer.village].filter(Boolean).join(' · ')}</span>
+                      <span className="text-muted-foreground">· {[selectedCustomer.mobile, selectedCustomer.village].filter(Boolean).join(' · ')}</span>
                     )}
                     <span className="ml-auto font-semibold">
                       Outstanding:{' '}
@@ -741,6 +733,58 @@ function QuickEntryDialog({ onClose, onSuccess }) {
                       </span>
                     </span>
                   </div>
+                )}
+
+                {/* ── Portal dropdown — renders into document.body, escaping modal overflow ── */}
+                {showDropdown && customerSearch && !selectedCustomer && dropdownRect && ReactDOM.createPortal(
+                  <div
+                    style={{
+                      position: 'fixed',
+                      top:   dropdownRect.bottom + 4,
+                      left:  dropdownRect.left,
+                      width: dropdownRect.width,
+                      zIndex: 99999,
+                    }}
+                    className="bg-popover border border-border rounded-md shadow-2xl max-h-64 overflow-y-auto"
+                  >
+                    {filteredCustomers.length === 0 ? (
+                      <div className="p-3 text-sm text-muted-foreground">
+                        No customer found — click <strong>+</strong> to add new
+                      </div>
+                    ) : filteredCustomers.map(c => {
+                      const outstanding = outstandingMap[c.id] ?? null
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          className="w-full text-left px-3 py-2.5 hover:bg-muted transition-colors border-b border-muted/40 last:border-0"
+                          onMouseDown={e => e.preventDefault()}
+                          onClick={() => {
+                            setCustomerId(c.id)
+                            setCustomerSearch(c.name)
+                            setShowDropdown(false)
+                          }}
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0 flex-1">
+                              <p className="font-semibold text-sm leading-snug truncate">{c.name}</p>
+                              {(c.mobile || c.village) && (
+                                <p className="text-xs text-muted-foreground mt-0.5 leading-snug">
+                                  {[c.mobile, c.village].filter(Boolean).join(' · ')}
+                                </p>
+                              )}
+                            </div>
+                            {outstanding !== null && (
+                              <span className={`text-xs font-semibold shrink-0 mt-0.5 ${outstanding > 0 ? 'text-orange-500' : 'text-green-600'}`}>
+                                {outstanding > 0 ? `₹${outstanding.toLocaleString('en-IN')} due` : '✓ Clear'}
+                              </span>
+                            )}
+                          </div>
+                        </button>
+                      )
+                    })}
+                  </div>,
+                  document.body
                 )}
               </div>
             )}
