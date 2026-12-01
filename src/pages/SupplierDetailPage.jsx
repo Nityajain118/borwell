@@ -28,6 +28,7 @@ import {
 } from 'lucide-react'
 import { useLang } from '@/contexts/LangContext'
 import { t } from '@/lib/i18n'
+import { formatLitresRate, formatFuelModeLabel, invalidateFuelRelated } from '@/components/FuelQuickFields'
 
 // ─── Summary card ──────────────────────────────────────────
 function SCard({ label, value, icon: Icon, color = 'text-foreground', bg = 'bg-muted/40', note }) {
@@ -254,7 +255,7 @@ const PrintableStatement = React.forwardRef(function PrintableStatement(
               <td style={{ border: '1px solid #ddd', padding: '5px 8px' }}>{formatDate(e.date)}</td>
               <td style={{ border: '1px solid #ddd', padding: '5px 8px' }}>
                 {e.particulars}
-                {e.litres && <span style={{ color: '#666' }}> ({e.litres}L @ ₹{e.rate}/L)</span>}
+                {e.litres > 0 && <span style={{ color: '#666' }}> ({e.litres}L{e.rate > 0 ? ` @ ₹${e.rate}/L` : ''})</span>}
               </td>
               <td style={{ border: '1px solid #ddd', padding: '5px 8px' }}>{e.vehicle || (e.payment_mode ? `Via ${e.payment_mode}` : '—')}</td>
               <td style={{ border: '1px solid #ddd', padding: '5px 8px', textAlign: 'right' }}>{e.debit  > 0 ? formatCurrency(e.debit)  : '—'}</td>
@@ -325,10 +326,10 @@ function LedgerRow({ entry }) {
           </div>
           <div>
             <p className="font-medium leading-tight">{entry.particulars}</p>
-            {entry.litres && (
+            {entry.litres > 0 && (
               <p className="text-xs text-muted-foreground">
                 <Droplets className="inline h-3 w-3 text-blue-400 mr-0.5" />
-                {entry.litres}L @ ₹{entry.rate}/L
+                {entry.litres}L{entry.rate > 0 ? ` @ ₹${entry.rate}/L` : ''}
               </p>
             )}
             {entry.payment_mode && (
@@ -428,9 +429,7 @@ export default function SupplierDetailPage() {
   const recordCredit = useMutation({
     mutationFn: (data) => fuelApi.createSupplierPayment({ ...data, created_by: user?.id }),
     onSuccess:  () => {
-      qc.invalidateQueries({ queryKey: ['supplier-ledger', supplierId] })
-      qc.invalidateQueries({ queryKey: ['supplier', supplierId] })
-      qc.invalidateQueries({ queryKey: ['fuel-suppliers'] })
+      invalidateFuelRelated(qc)
       toast.success('Payment (Credit) recorded successfully')
       setShowEntry(false)
     },
@@ -868,26 +867,34 @@ export default function SupplierDetailPage() {
         <TabsContent value="entries" className="mt-4 space-y-3">
           {fuelEntries.length === 0 ? (
             <p className="text-center text-muted-foreground py-8">No fuel entries from this supplier</p>
-          ) : fuelEntries.map(e => (
-            <Card key={e.id}>
-              <CardContent className="p-4 flex items-start justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold">{e.vehicles?.name}</span>
-                    <Badge variant={e.payment_type === 'credit' ? 'warning' : 'outline'} className="text-xs">{e.payment_type || e.payment_mode}</Badge>
+          ) : fuelEntries.map(e => {
+            const lrText = formatLitresRate(e.quantity_litres || e.litres, e.rate_per_litre)
+            const mode = e.payment_mode || e.payment_type || 'cash'
+            return (
+              <Card key={e.id}>
+                <CardContent className="p-4 flex items-start justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold">{e.vehicles?.name || 'Vehicle'}</span>
+                      <Badge variant={mode === 'credit' ? 'warning' : 'outline'} className="text-xs">
+                        {formatFuelModeLabel(mode)}
+                      </Badge>
+                    </div>
+                    <p className="text-sm text-muted-foreground mt-0.5">{formatDate(e.entry_date)}</p>
+                    {lrText && (
+                      <p className="text-sm"><Droplets className="inline h-3 w-3 text-blue-400 mr-1" />
+                        {lrText}
+                      </p>
+                    )}
+                    {e.notes && <p className="text-xs text-muted-foreground">{e.notes}</p>}
                   </div>
-                  <p className="text-sm text-muted-foreground mt-0.5">{formatDate(e.entry_date)}</p>
-                  <p className="text-sm"><Droplets className="inline h-3 w-3 text-blue-400 mr-1" />
-                    {e.quantity_litres || e.litres}L @ ₹{e.rate_per_litre}/L
-                  </p>
-                  {e.notes && <p className="text-xs text-muted-foreground">{e.notes}</p>}
-                </div>
-                <div className="text-right shrink-0">
-                  <p className="text-lg font-bold text-orange-600">{formatCurrency(e.total_amount)}</p>
-                </div>
-              </CardContent>
-            </Card>
-          ))}
+                  <div className="text-right shrink-0">
+                    <p className="text-lg font-bold text-orange-600">{formatCurrency(e.total_amount)}</p>
+                  </div>
+                </CardContent>
+              </Card>
+            )
+          })}
         </TabsContent>
 
         {/* ── Payments Tab ── */}

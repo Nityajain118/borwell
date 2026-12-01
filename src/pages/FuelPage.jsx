@@ -12,15 +12,18 @@ import { Label } from '@/components/ui/label'
 import { Card, CardContent } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Badge } from '@/components/ui/badge'
-import { Fuel, Plus, Droplets, Store, ChevronRight } from 'lucide-react'
+import { Fuel, Plus, Droplets, Store, ChevronRight, Pencil, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Link } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
 import { useLang } from '@/contexts/LangContext'
 import { t } from '@/lib/i18n'
+import ConfirmDialog from '@/components/ConfirmDialog'
+import { FuelEditDialog, formatLitresRate, formatFuelModeLabel, invalidateFuelRelated, makeRequestId } from '@/components/FuelQuickFields'
 
 function FuelEntryForm({ onSave, onCancel, loading, vehicles, suppliers }) {
   const today = new Date().toISOString().split('T')[0]
+  const reqIdRef = React.useRef(makeRequestId())
   const [form, setForm] = useState({
     vehicle_id: '', supplier_id: '', entry_date: today,
     quantity_litres: '', rate_per_litre: '', payment_mode: 'cash', amount_paid: '', notes: '',
@@ -32,8 +35,12 @@ function FuelEntryForm({ onSave, onCancel, loading, vehicles, suppliers }) {
 
   const handleSubmit = (e) => {
     e.preventDefault()
+    if (loading) return
     if (!form.vehicle_id || !form.quantity_litres || !form.rate_per_litre) {
       toast.error('Vehicle, quantity and rate are required'); return
+    }
+    if (qty <= 0 || rate <= 0) {
+      toast.error('Quantity and rate must be greater than zero'); return
     }
     onSave({
       ...form,
@@ -42,6 +49,7 @@ function FuelEntryForm({ onSave, onCancel, loading, vehicles, suppliers }) {
       total_amount: totalAmount,
       amount_paid: parseFloat(form.amount_paid) || (form.payment_mode === 'cash' ? totalAmount : 0),
       supplier_id: form.supplier_id || null,
+      client_request_id: reqIdRef.current,
     })
   }
 
@@ -111,6 +119,9 @@ export default function FuelPage() {
   const [showForm, setShowForm] = useState(false)
   const [vehicleFilter, setVehicleFilter] = useState('')
   const [search, setSearch] = useState('')
+  const [editingEntry, setEditingEntry] = useState(null)
+  const [deletingEntry, setDeletingEntry] = useState(null)
+  const [deletingPending, setDeletingPending] = useState(false)
 
   const { data: entries = [], isLoading } = useQuery({
     queryKey: ['fuel-entries', vehicleFilter],
@@ -120,10 +131,38 @@ export default function FuelPage() {
   const { data: suppliers = [] } = useQuery({ queryKey: ['fuel-suppliers-list'], queryFn: () => fuelApi.getSuppliers().then(r => r.data || []) })
 
   const createEntry = useMutation({
-    mutationFn: (data) => fuelApi.createEntry({ ...data, created_by: user?.id }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['fuel-entries'] }); qc.invalidateQueries({ queryKey: ['dashboard-summary'] }); qc.invalidateQueries({ queryKey: ['fuel-suppliers'] }); toast.success(lang === 'hi' ? 'ईंधन प्रविष्टि जोड़ी गई' : lang === 'hl' ? 'Diesel entry add ho gayi' : 'Fuel entry added'); setShowForm(false) },
+    mutationFn: (data) => fuelApi.createEntrySafe({
+      ...data,
+      require_supplier: Boolean(data.supplier_id) || data.payment_mode === 'credit',
+      created_by: user?.id,
+    }),
+    onSuccess: (res) => {
+      if (res?.error) {
+        toast.error(res.error.message || 'Failed to add entry')
+        return
+      }
+      invalidateFuelRelated(qc)
+      toast.success(lang === 'hi' ? 'ईंधन प्रविष्टि जोड़ी गई' : lang === 'hl' ? 'Diesel entry add ho gayi' : 'Fuel entry added')
+      setShowForm(false)
+    },
     onError: (e) => toast.error(e.message || 'Failed to add entry'),
   })
+
+  async function handleDeleteConfirm() {
+    if (!deletingEntry?.id || deletingPending) return
+    setDeletingPending(true)
+    try {
+      const { error } = await fuelApi.deleteEntrySafe(deletingEntry.id)
+      if (error) throw new Error(error.message || 'Failed to delete entry')
+      invalidateFuelRelated(qc)
+      toast.success('Fuel entry deleted')
+      setDeletingEntry(null)
+    } catch (e) {
+      toast.error(e.message || 'Failed to delete entry')
+    } finally {
+      setDeletingPending(false)
+    }
+  }
 
   const filtered = entries.filter(e =>
     (!search || e.vehicles?.name?.toLowerCase().includes(search.toLowerCase()) || e.fuel_suppliers?.name?.toLowerCase().includes(search.toLowerCase()))
@@ -165,7 +204,7 @@ export default function FuelPage() {
 
         {/* Consolidated bar */}
         {suppliers.length > 0 && (() => {
-          const totPurchases = suppliers.reduce((s, sup) => s + Number(sup.totalDebit  ?? sup.total_purchases ?? 0), 0)
+          const totPurchases = suppliers.reduce((s, sup) => s + Number(sup.totalDebit  ?? sup.total_purchases ?? sup.total_credit_purchases ?? 0), 0)
           const totPaid      = suppliers.reduce((s, sup) => s + Number(sup.totalCredit ?? sup.total_paid      ?? 0), 0)
           const totDue       = suppliers.reduce((s, sup) => s + Number(sup.outstanding ?? 0), 0)
           const dueCount     = suppliers.filter(sup => Number(sup.outstanding) > 0).length
@@ -190,7 +229,7 @@ export default function FuelPage() {
         {/* Per-pump clickable cards */}
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {suppliers.map(sup => {
-            const debit   = Number(sup.totalDebit  ?? sup.total_purchases ?? 0)
+            const debit   = Number(sup.totalDebit  ?? sup.total_purchases ?? sup.total_credit_purchases ?? 0)
             const credit  = Number(sup.totalCredit ?? sup.total_paid      ?? 0)
             const due     = Number(sup.outstanding ?? 0)
             const advance = Math.max(0, credit - debit)
@@ -259,35 +298,61 @@ export default function FuelPage() {
         <EmptyState icon={Fuel} title={t('no_fuel', lang)} description={lang === 'hi' ? 'पहली ईंधन खरीद दर्ज करें' : lang === 'hl' ? 'Pehli diesel kharidi record karo' : 'Record your first fuel purchase'} action={() => setShowForm(true)} actionLabel={t('add_fuel_entry', lang)} />
       ) : (
         <div className="grid gap-3">
-          {filtered.map(entry => (
-            <Card key={entry.id}>
-              <CardContent className="p-4">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-semibold">{entry.vehicles?.name}</span>
-                      <Badge variant={entry.payment_mode === 'credit' ? 'warning' : 'outline'}>{entry.payment_mode}</Badge>
+          {filtered.map(entry => {
+            const lrText = formatLitresRate(entry.quantity_litres, entry.rate_per_litre)
+            return (
+              <Card key={entry.id}>
+                <CardContent className="p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-semibold">{entry.vehicles?.name}</span>
+                        <Badge variant={entry.payment_mode === 'credit' ? 'warning' : 'outline'}>
+                          {formatFuelModeLabel(entry.payment_mode)}
+                        </Badge>
+                      </div>
+                      <div className="flex flex-wrap gap-x-4 gap-y-1 mt-1">
+                        <span className="text-sm text-muted-foreground">{formatDate(entry.entry_date)}</span>
+                        {lrText && (
+                          <span className="text-sm"><Droplets className="inline h-3 w-3 text-blue-400" /> {lrText}</span>
+                        )}
+                        {entry.fuel_suppliers?.name && (
+                          <Link to={`/fuel/suppliers/${entry.supplier_id}`} className="text-sm text-primary hover:underline" onClick={e => e.stopPropagation()}>
+                            📍 {entry.fuel_suppliers.name}
+                          </Link>
+                        )}
+                      </div>
+                      {entry.notes && <p className="text-xs text-muted-foreground mt-1">{entry.notes}</p>}
                     </div>
-                    <div className="flex flex-wrap gap-x-4 gap-y-1 mt-1">
-                      <span className="text-sm text-muted-foreground">{formatDate(entry.entry_date)}</span>
-                      <span className="text-sm"><Droplets className="inline h-3 w-3 text-blue-400" /> {entry.quantity_litres}L @ ₹{entry.rate_per_litre}/L</span>
-                      {entry.fuel_suppliers?.name && (
-                        <Link to={`/fuel/suppliers/${entry.supplier_id}`} className="text-sm text-primary hover:underline" onClick={e => e.stopPropagation()}>
-                          📍 {entry.fuel_suppliers.name}
-                        </Link>
+                    <div className="text-right shrink-0 flex flex-col items-end gap-1">
+                      <p className="text-lg font-bold text-orange-600">{formatCurrency(entry.total_amount)}</p>
+                      {entry.payment_mode === 'credit' && Number(entry.amount_paid) < Number(entry.total_amount) && (
+                        <p className="text-xs text-red-600">Due: {formatCurrency(Number(entry.total_amount) - Number(entry.amount_paid))}</p>
                       )}
+                      <div className="flex items-center gap-1 mt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setEditingEntry(entry)}
+                          className="p-1 text-muted-foreground hover:text-primary rounded"
+                          title="Edit fuel entry"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeletingEntry(entry)}
+                          className="p-1 text-muted-foreground hover:text-red-500 rounded"
+                          title="Delete fuel entry"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
                   </div>
-                  <div className="text-right shrink-0">
-                    <p className="text-lg font-bold text-orange-600">{formatCurrency(entry.total_amount)}</p>
-                    {entry.payment_mode === 'credit' && Number(entry.amount_paid) < Number(entry.total_amount) && (
-                      <p className="text-xs text-red-600">Due: {formatCurrency(Number(entry.total_amount) - Number(entry.amount_paid))}</p>
-                    )}
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-          ))}
+                </CardContent>
+              </Card>
+            )
+          })}
         </div>
       )}
 
@@ -303,6 +368,25 @@ export default function FuelPage() {
           />
         </DialogContent>
       </Dialog>
+
+      {editingEntry && (
+        <FuelEditDialog
+          entry={editingEntry}
+          onClose={() => setEditingEntry(null)}
+        />
+      )}
+
+      <ConfirmDialog
+        open={Boolean(deletingEntry)}
+        onOpenChange={v => { if (!v && !deletingPending) setDeletingEntry(null) }}
+        title="Delete Fuel Entry?"
+        description={deletingEntry
+          ? `Remove fuel entry of ${formatCurrency(deletingEntry.total_amount)} (${formatDate(deletingEntry.entry_date)})? This updates Daily Ledger, Supplier Ledger, and Vehicle Expense totals.`
+          : ''}
+        confirmLabel="Delete Fuel Entry"
+        onConfirm={handleDeleteConfirm}
+        loading={deletingPending}
+      />
     </div>
   )
 }

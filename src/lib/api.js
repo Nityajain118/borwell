@@ -278,9 +278,10 @@ export const fuelApi = {
     let q = supabase.from('fuel_entries')
       .select('*, vehicles(name, reg_number), fuel_suppliers(name)')
       .order('entry_date', { ascending: false })
-    if (filters.vehicle_id) q = q.eq('vehicle_id', filters.vehicle_id)
-    if (filters.from)       q = q.gte('entry_date', filters.from)
-    if (filters.to)         q = q.lte('entry_date', filters.to)
+    if (filters.vehicle_id)  q = q.eq('vehicle_id', filters.vehicle_id)
+    if (filters.supplier_id) q = q.eq('supplier_id', filters.supplier_id)
+    if (filters.from)        q = q.gte('entry_date', filters.from)
+    if (filters.to)          q = q.lte('entry_date', filters.to)
     return q
   },
 
@@ -288,9 +289,9 @@ export const fuelApi = {
     if (DEMO_MODE) {
       const vehicle  = data.vehicle_id  ? store.vehicles.find(v => v.id === data.vehicle_id)         : null
       const supplier = data.supplier_id ? store.fuelSuppliers.find(s => s.id === data.supplier_id)   : null
-      const qty      = Number(data.quantity_litres || data.litres || 0)
-      const rate     = Number(data.rate_per_litre || 0)
-      const total    = Number(data.total_amount)  || qty * rate
+      const qty      = data.quantity_litres != null && data.quantity_litres !== '' ? Number(data.quantity_litres) : null
+      const rate     = data.rate_per_litre  != null && data.rate_per_litre  !== '' ? Number(data.rate_per_litre)  : null
+      const total    = Number(data.total_amount) || (qty && rate ? qty * rate : 0)
       const rec = {
         ...data,
         id:              'fe_new_' + Date.now(),
@@ -308,6 +309,97 @@ export const fuelApi = {
     return supabase.from('fuel_entries').insert(data).select().single()
   },
 
+  /**
+   * Server-validated, atomic, idempotent creation of a single fuel_entries record.
+   * Used by Quick Entry (and supports optional litres/rate + bank/credit payment modes).
+   */
+  createEntrySafe: async (payload) => {
+    const {
+      vehicle_id,
+      supplier_id,
+      entry_date,
+      total_amount,
+      payment_mode = 'cash',
+      quantity_litres = null,
+      rate_per_litre = null,
+      amount_paid = null,
+      notes = null,
+      client_request_id = null,
+      require_supplier = true,
+    } = payload
+
+    const qty   = quantity_litres !== '' && quantity_litres !== null && quantity_litres !== undefined ? Number(quantity_litres) : null
+    const rate  = rate_per_litre  !== '' && rate_per_litre  !== null && rate_per_litre  !== undefined ? Number(rate_per_litre)  : null
+    const total = Number(total_amount)
+    const mode  = String(payment_mode || 'cash').toLowerCase().trim()
+
+    if (!vehicle_id) return err('Please select a vehicle')
+    if (require_supplier && !supplier_id) return err('Please select a petrol pump / fuel supplier')
+    if (!entry_date) return err('Date is required')
+    if (!total || isNaN(total) || total <= 0) return err('Amount must be greater than zero')
+    if (qty !== null && (isNaN(qty) || qty <= 0)) return err('Fuel quantity (litres) must be greater than zero')
+    if (rate !== null && (isNaN(rate) || rate <= 0)) return err('Rate per litre must be greater than zero')
+
+    if (DEMO_MODE) {
+      if (client_request_id) {
+        const existing = store.fuelEntries.find(e => e.client_request_id === client_request_id)
+        if (existing) return ok(existing)
+      }
+      return fuelApi.createEntry({
+        vehicle_id,
+        supplier_id: supplier_id || null,
+        entry_date,
+        quantity_litres: qty,
+        rate_per_litre: rate,
+        total_amount: total,
+        payment_mode: mode,
+        payment_type: mode === 'credit' ? 'credit' : 'cash',
+        amount_paid: mode === 'credit' ? Number(amount_paid || 0) : total,
+        notes: notes || null,
+        client_request_id,
+      })
+    }
+
+    const { data, error } = await supabase.rpc('create_fuel_entry_safe', {
+      p_vehicle_id:        vehicle_id,
+      p_supplier_id:       supplier_id || null,
+      p_entry_date:        entry_date,
+      p_total_amount:      total,
+      p_payment_mode:      mode,
+      p_quantity_litres:   qty,
+      p_rate_per_litre:    rate,
+      p_amount_paid:       amount_paid !== null && amount_paid !== undefined && amount_paid !== '' ? Number(amount_paid) : null,
+      p_notes:             notes || null,
+      p_client_request_id: client_request_id || null,
+      p_require_supplier:  Boolean(require_supplier),
+    })
+
+    if (!error) return { data, error: null }
+
+    // If migration 004 has not been applied yet, inform clearly (or safely fall back only if legacy constraints are met)
+    const msg = error.message || ''
+    if (error.code === 'PGRST202' || msg.includes('Could not find the function')) {
+      const legacyCompat = qty !== null && qty > 0 && rate !== null && rate > 0 && (mode === 'cash' || mode === 'credit')
+      if (legacyCompat) {
+        return supabase.from('fuel_entries').insert({
+          vehicle_id,
+          supplier_id: supplier_id || null,
+          entry_date,
+          quantity_litres: qty,
+          rate_per_litre: rate,
+          total_amount: total,
+          payment_mode: mode,
+          amount_paid: mode === 'credit' ? Number(amount_paid || 0) : total,
+          notes: notes || null,
+          created_by: payload.created_by || null,
+        }).select().single()
+      }
+      return err('Please run migration 004_smart_fuel_quick_entry.sql in Supabase SQL Editor first to enable optional litres/rate and bank payment modes.')
+    }
+
+    return { data: null, error }
+  },
+
   updateEntry: (id, data) => {
     if (DEMO_MODE) {
       const idx = store.fuelEntries.findIndex(e => e.id === id)
@@ -315,6 +407,92 @@ export const fuelApi = {
       return ok(store.fuelEntries[idx] || { id, ...data })
     }
     return supabase.from('fuel_entries').update(data).eq('id', id).select().single()
+  },
+
+  updateEntrySafe: async (id, payload) => {
+    const qty   = payload.quantity_litres !== '' && payload.quantity_litres !== null && payload.quantity_litres !== undefined ? Number(payload.quantity_litres) : null
+    const rate  = payload.rate_per_litre  !== '' && payload.rate_per_litre  !== null && payload.rate_per_litre  !== undefined ? Number(payload.rate_per_litre)  : null
+    const total = Number(payload.total_amount)
+    const mode  = String(payload.payment_mode || 'cash').toLowerCase().trim()
+
+    if (!id) return err('Entry ID is required')
+    if (!payload.vehicle_id) return err('Please select a vehicle')
+    if (payload.require_supplier !== false && !payload.supplier_id) return err('Please select a petrol pump / fuel supplier')
+    if (!payload.entry_date) return err('Date is required')
+    if (!total || isNaN(total) || total <= 0) return err('Amount must be greater than zero')
+    if (qty !== null && (isNaN(qty) || qty <= 0)) return err('Fuel quantity (litres) must be greater than zero')
+    if (rate !== null && (isNaN(rate) || rate <= 0)) return err('Rate per litre must be greater than zero')
+
+    if (DEMO_MODE) {
+      const vehicle  = store.vehicles.find(v => v.id === payload.vehicle_id) || null
+      const supplier = payload.supplier_id ? store.fuelSuppliers.find(s => s.id === payload.supplier_id) : null
+      return fuelApi.updateEntry(id, {
+        vehicle_id: payload.vehicle_id,
+        supplier_id: payload.supplier_id || null,
+        entry_date: payload.entry_date,
+        quantity_litres: qty,
+        litres: qty,
+        rate_per_litre: rate,
+        total_amount: total,
+        payment_mode: mode,
+        payment_type: mode === 'credit' ? 'credit' : 'cash',
+        amount_paid: mode === 'credit' ? Number(payload.amount_paid || 0) : total,
+        notes: payload.notes || null,
+        vehicles: vehicle ? { name: vehicle.name, reg_number: vehicle.reg_number } : null,
+        fuel_suppliers: supplier ? { name: supplier.name } : null,
+      })
+    }
+
+    const { data, error } = await supabase.rpc('update_fuel_entry_safe', {
+      p_id:               id,
+      p_vehicle_id:       payload.vehicle_id,
+      p_supplier_id:      payload.supplier_id || null,
+      p_entry_date:       payload.entry_date,
+      p_total_amount:     total,
+      p_payment_mode:     mode,
+      p_quantity_litres:  qty,
+      p_rate_per_litre:   rate,
+      p_amount_paid:      payload.amount_paid !== null && payload.amount_paid !== undefined && payload.amount_paid !== '' ? Number(payload.amount_paid) : null,
+      p_notes:            payload.notes || null,
+      p_require_supplier: payload.require_supplier !== false,
+    })
+
+    if (!error) return { data, error: null }
+
+    if (error.code === 'PGRST202' || error.message?.includes('Could not find the function')) {
+      const legacyCompat = qty !== null && qty > 0 && rate !== null && rate > 0 && (mode === 'cash' || mode === 'credit')
+      if (legacyCompat) {
+        return fuelApi.updateEntry(id, {
+          vehicle_id: payload.vehicle_id,
+          supplier_id: payload.supplier_id || null,
+          entry_date: payload.entry_date,
+          quantity_litres: qty,
+          rate_per_litre: rate,
+          total_amount: total,
+          payment_mode: mode,
+          amount_paid: mode === 'credit' ? Number(payload.amount_paid || 0) : total,
+          notes: payload.notes || null,
+        })
+      }
+      return err('Please run migration 004_smart_fuel_quick_entry.sql in Supabase SQL Editor to edit this fuel entry.')
+    }
+    return { data: null, error }
+  },
+
+  deleteEntrySafe: async (id) => {
+    if (!id) return err('Entry ID is required')
+    if (DEMO_MODE) {
+      const idx = store.fuelEntries.findIndex(e => e.id === id)
+      if (idx === -1) return err('Fuel entry not found')
+      const [removed] = store.fuelEntries.splice(idx, 1)
+      return ok(removed)
+    }
+    const { data, error } = await supabase.rpc('delete_fuel_entry_safe', { p_id: id })
+    if (!error) return { data, error: null }
+    if (error.code === 'PGRST202' || error.message?.includes('Could not find the function')) {
+      return err('Please run migration 004_smart_fuel_quick_entry.sql in Supabase SQL Editor to enable safe deletion.')
+    }
+    return { data: null, error }
   },
 
   // Suppliers — always returns live-computed enriched data
@@ -943,7 +1121,7 @@ export const dailyLedgerApi = {
 
     // 4. Fuel entries (Debit — we spent on fuel)
     let fuelQ = supabase.from('fuel_entries')
-      .select('id, entry_date, total_amount, payment_mode, notes, vehicles(name), fuel_suppliers(name)')
+      .select('id, entry_date, total_amount, payment_mode, amount_paid, quantity_litres, rate_per_litre, vehicle_id, supplier_id, notes, vehicles(id, name, reg_number), fuel_suppliers(id, name)')
       .order('entry_date', { ascending: false })
     fuelQ = dateFilter(fuelQ, 'entry_date')
     const { data: fuel } = await fuelQ
@@ -1006,17 +1184,38 @@ export const dailyLedgerApi = {
     }
 
     for (const f of (fuel || [])) {
+      const qtyTxt = Number(f.quantity_litres) > 0
+        ? (Number(f.rate_per_litre) > 0 ? `${f.quantity_litres}L @ ₹${f.rate_per_litre}/L` : `${f.quantity_litres}L`)
+        : null
+      const descParts = [
+        f.notes || `Fuel${f.vehicles?.name ? ` – ${f.vehicles.name}` : ''}`,
+        qtyTxt,
+      ].filter(Boolean)
       rows.push({
         id: `fuel_${f.id}`,
         date: f.entry_date,
-        description: f.notes || `Fuel \u2013 ${f.fuel_suppliers?.name || f.vehicles?.name || ''}`,
+        description: descParts.join(' · '),
         party: f.fuel_suppliers?.name || f.vehicles?.name || '\u2014',
+        vehicle_name: f.vehicles?.name || null,
+        supplier_name: f.fuel_suppliers?.name || null,
         category: 'Fuel Expense',
         debit: Number(f.total_amount),
         credit: 0,
         source_type: 'fuel',
         source_id: f.id,
         payment_mode: f.payment_mode,
+        _fuelEntry: {
+          id: f.id,
+          vehicle_id: f.vehicle_id,
+          supplier_id: f.supplier_id || '',
+          entry_date: f.entry_date,
+          quantity_litres: f.quantity_litres ?? '',
+          rate_per_litre: f.rate_per_litre ?? '',
+          total_amount: f.total_amount,
+          payment_mode: f.payment_mode || 'cash',
+          amount_paid: f.amount_paid ?? 0,
+          notes: f.notes || '',
+        },
       })
     }
 
@@ -1113,12 +1312,30 @@ export const dailyLedgerApi = {
       return result
     }
 
-    // ── DEBIT: Expense / Fuel / Other ─────────────────────────────────────────
+    // ── DEBIT: Smart Fuel Expense (Single source of truth in fuel_entries) ─────
+    if (entry_type === 'debit' && transaction_type === 'fuel_expense') {
+      return fuelApi.createEntrySafe({
+        vehicle_id:        entry.vehicle_id,
+        supplier_id:       entry.supplier_id,
+        entry_date:        date,
+        total_amount:      amount,
+        payment_mode:      payment_mode || 'cash',
+        quantity_litres:   entry.quantity_litres,
+        rate_per_litre:    entry.rate_per_litre,
+        amount_paid:       entry.amount_paid,
+        notes:             description || null,
+        client_request_id: entry.client_request_id || null,
+        require_supplier:  true,
+        created_by:        entry.created_by || null,
+      })
+    }
+
+    // ── DEBIT: Business Expense / Other Debit ──────────────────────────────────
     const result = await supabase.from('expenses').insert({
       category_id: category_id || null,
       expense_date: date,
       amount: Number(amount),
-      description: description || (transaction_type === 'fuel_expense' ? 'Fuel Expense' : 'Quick Entry Expense'),
+      description: description || 'Quick Entry Expense',
       payment_mode: payment_mode || 'cash',
     }).select().single()
     return result

@@ -410,15 +410,22 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, fuelEntri
               <div className="p-3 bg-muted/50 font-semibold text-sm">Fuel Entries</div>
               {filtFuel.length===0
                 ? <p className="p-4 text-sm text-muted-foreground">No fuel entries for this period.</p>
-                : filtFuel.map(f=>(
-                  <div key={f.id} className="p-3 border-t flex justify-between text-sm">
-                    <div>
-                      <p>{f.quantity_litres}L @ ₹{f.rate_per_litre}/L</p>
-                      <p className="text-xs text-muted-foreground">{formatDate(f.entry_date)}</p>
+                : filtFuel.map(f => {
+                  const qty = Number(f.quantity_litres)
+                  const rate = Number(f.rate_per_litre)
+                  const lr = qty > 0 && rate > 0 ? `${qty}L @ ₹${rate}/L` : qty > 0 ? `${qty}L` : 'Fuel Purchase'
+                  return (
+                    <div key={f.id} className="p-3 border-t flex justify-between text-sm">
+                      <div>
+                        <p>{lr}{f.fuel_suppliers?.name ? ` · ${f.fuel_suppliers.name}` : ''}</p>
+                        <p className="text-xs text-muted-foreground">
+                          {formatDate(f.entry_date)}{f.payment_mode ? ` · ${f.payment_mode.replace('_', ' ')}` : ''}{f.notes ? ` · ${f.notes}` : ''}
+                        </p>
+                      </div>
+                      <p className="font-semibold text-orange-500">{formatCurrency(f.total_amount)}</p>
                     </div>
-                    <p className="font-semibold text-orange-500">{formatCurrency(f.total_amount)}</p>
-                  </div>
-                ))
+                  )
+                })
               }
             </div>
             <div className="rounded-lg border overflow-hidden">

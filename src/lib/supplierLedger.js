@@ -19,44 +19,94 @@
  * @param {string|null} fromDate
  * @param {string|null} toDate
  */
+function formatPayModeLabel(mode = 'cash') {
+  const m = String(mode || 'cash').toLowerCase()
+  if (m === 'upi') return 'UPI'
+  if (m === 'bank_transfer') return 'Bank Transfer'
+  if (m === 'cheque') return 'Cheque'
+  if (m === 'cash') return 'Cash'
+  if (m === 'other') return 'Other'
+  return m
+}
+
 export function buildSupplierLedger(fuelEntries = [], supplierPayments = [], fromDate = null, toDate = null) {
-  // 1. Fuel purchases → Debit entries
-  const debits = fuelEntries.map(e => ({
-    id:          `dr_${e.id}`,
-    date:        e.entry_date,
-    type:        'debit',
-    particulars: `Fuel Purchase – ${e.vehicles?.name || 'Vehicle'}`,
-    reference:   e.id,
-    vehicle:     e.vehicles?.name || null,
-    reg_number:  e.vehicles?.reg_number || null,
-    litres:      e.quantity_litres || e.litres,
-    rate:        e.rate_per_litre,
-    debit:       Number(e.total_amount),
-    credit:      0,
-    source_id:   e.id,
-    source_type: 'fuel_entry',
-  }))
+  // 1. Fuel purchases → Debit entries (+ auto-paired Credit for immediate paid purchases)
+  const debits = []
+  const immediateCredits = []
+
+  for (const e of fuelEntries) {
+    const mode = (e.payment_mode || e.payment_type || 'cash').toLowerCase()
+    const isCredit = mode === 'credit'
+    const vehicleLabel = e.vehicles?.name || 'Vehicle'
+
+    debits.push({
+      id:           `dr_${e.id}`,
+      date:         e.entry_date,
+      type:         'debit',
+      particulars:  `Fuel Purchase – ${vehicleLabel}`,
+      reference:    e.id,
+      vehicle:      e.vehicles?.name || null,
+      reg_number:   e.vehicles?.reg_number || null,
+      litres:       e.quantity_litres || e.litres || null,
+      rate:         e.rate_per_litre || null,
+      payment_mode: e.payment_mode || e.payment_type || null,
+      notes:        e.notes || null,
+      debit:        Number(e.total_amount),
+      credit:       0,
+      source_id:    e.id,
+      source_type:  'fuel_entry',
+      sort_order:   0,
+    })
+
+    // Paid immediately at the pump (cash / upi / bank_transfer / cheque / other):
+    // Reflect immediate settlement in the supplier ledger from the SAME fuel_entries
+    // record so supplier outstanding stays ₹0 without creating a second payment/debit row.
+    if (!isCredit && Number(e.total_amount) > 0) {
+      immediateCredits.push({
+        id:           `cr_imm_${e.id}`,
+        date:         e.entry_date,
+        type:         'credit',
+        particulars:  `Paid at Purchase (${formatPayModeLabel(mode)}) – ${vehicleLabel}`,
+        reference:    e.id,
+        vehicle:      e.vehicles?.name || null,
+        reg_number:   e.vehicles?.reg_number || null,
+        payment_mode: mode,
+        debit:        0,
+        credit:       Number(e.total_amount),
+        source_id:    e.id,
+        source_type:  'fuel_immediate_payment',
+        sort_order:   1,
+      })
+    }
+  }
 
   // 2. Supplier payments → Credit entries
   const credits = supplierPayments.map(p => ({
-    id:          `cr_${p.id}`,
-    date:        p.payment_date,
-    type:        'credit',
-    particulars: p.notes || 'Payment Made',
-    reference:   p.id,
-    vehicle:     null,
+    id:           `cr_${p.id}`,
+    date:         p.payment_date,
+    type:         'credit',
+    particulars:  p.notes || 'Payment Made',
+    reference:    p.id,
+    vehicle:      null,
     payment_mode: p.payment_mode,
-    debit:       0,
-    credit:      Number(p.amount),
-    source_id:   p.id,
-    source_type: 'payment',
+    debit:        0,
+    credit:       Number(p.amount),
+    source_id:    p.id,
+    source_type:  'payment',
+    sort_order:   2,
   }))
 
-  // 3. Merge + sort chronologically; same-date: debits before credits
-  const all = [...debits, ...credits].sort((a, b) => {
+  // 3. Merge + sort chronologically; same-date: keep each fuel Dr + immediate Cr paired, then supplier payments
+  const all = [...debits, ...immediateCredits, ...credits].sort((a, b) => {
     const diff = new Date(a.date) - new Date(b.date)
     if (diff !== 0) return diff
-    return a.type === 'debit' ? -1 : 1
+    const aIsPay = a.source_type === 'payment' ? 1 : 0
+    const bIsPay = b.source_type === 'payment' ? 1 : 0
+    if (aIsPay !== bIsPay) return aIsPay - bIsPay
+    if (!aIsPay && a.source_id !== b.source_id) {
+      return String(a.source_id).localeCompare(String(b.source_id))
+    }
+    return (a.sort_order ?? 0) - (b.sort_order ?? 0)
   })
 
   // 4. Full running balance pass

@@ -96,13 +96,17 @@ CREATE TABLE IF NOT EXISTS fuel_entries (
   vehicle_id       UUID NOT NULL REFERENCES vehicles(id),
   supplier_id      UUID REFERENCES fuel_suppliers(id),
   entry_date       DATE NOT NULL,
-  quantity_litres  NUMERIC(10,2) NOT NULL CHECK (quantity_litres > 0),
-  rate_per_litre   NUMERIC(10,2) NOT NULL CHECK (rate_per_litre > 0),
-  total_amount     NUMERIC(10,2) NOT NULL,
-  payment_mode     TEXT DEFAULT 'cash' CHECK (payment_mode IN ('cash', 'credit')),
-  amount_paid      NUMERIC(10,2) DEFAULT 0,
+  quantity_litres  NUMERIC(10,2) CHECK (quantity_litres IS NULL OR quantity_litres > 0),
+  rate_per_litre   NUMERIC(10,2) CHECK (rate_per_litre IS NULL OR rate_per_litre > 0),
+  total_amount     NUMERIC(10,2) NOT NULL CHECK (total_amount > 0),
+  payment_mode     TEXT DEFAULT 'cash' CHECK (payment_mode IN ('cash', 'upi', 'bank_transfer', 'cheque', 'other', 'credit')),
+  amount_paid      NUMERIC(10,2) DEFAULT 0 CHECK (amount_paid IS NULL OR amount_paid >= 0),
   notes            TEXT,
   created_by       UUID REFERENCES user_profiles(id),
+  client_request_id UUID UNIQUE,
+  is_deleted       BOOLEAN NOT NULL DEFAULT FALSE,
+  deleted_at       TIMESTAMPTZ,
+  deleted_by       UUID REFERENCES user_profiles(id),
   created_at       TIMESTAMPTZ DEFAULT NOW(),
   updated_at       TIMESTAMPTZ DEFAULT NOW()
 );
@@ -361,7 +365,7 @@ SELECT
   v.is_active,
   COUNT(DISTINCT j.id) AS total_jobs,
   COALESCE(SUM(DISTINCT i.final_amount), 0) AS total_income,
-  COALESCE((SELECT SUM(fe.total_amount) FROM fuel_entries fe WHERE fe.vehicle_id = v.id), 0) AS total_fuel_expense,
+  COALESCE((SELECT SUM(fe.total_amount) FROM fuel_entries fe WHERE fe.vehicle_id = v.id AND COALESCE(fe.is_deleted, FALSE) = FALSE), 0) AS total_fuel_expense,
   COALESCE((SELECT SUM(e.amount) FROM expenses e WHERE e.vehicle_id = v.id), 0) AS total_other_expenses
 FROM vehicles v
 LEFT JOIN borewell_jobs j ON j.vehicle_id = v.id
@@ -374,13 +378,18 @@ SELECT
   fs.id,
   fs.name,
   fs.contact,
-  COALESCE(SUM(fe.total_amount) FILTER (WHERE fe.payment_mode = 'credit'), 0) AS total_credit_purchases,
-  COALESCE((SELECT SUM(fsp.amount) FROM fuel_supplier_payments fsp WHERE fsp.supplier_id = fs.id), 0) AS total_paid,
-  COALESCE(SUM(fe.total_amount) FILTER (WHERE fe.payment_mode = 'credit'), 0) -
-  COALESCE((SELECT SUM(fsp.amount) FROM fuel_supplier_payments fsp WHERE fsp.supplier_id = fs.id), 0) AS outstanding
+  COALESCE(SUM(fe.total_amount) FILTER (WHERE fe.payment_mode = 'credit' AND COALESCE(fe.is_deleted, FALSE) = FALSE), 0) AS total_credit_purchases,
+  (
+    COALESCE((SELECT SUM(fsp.amount) FROM fuel_supplier_payments fsp WHERE fsp.supplier_id = fs.id), 0)
+    + COALESCE(SUM(fe.total_amount) FILTER (WHERE fe.payment_mode IS DISTINCT FROM 'credit' AND COALESCE(fe.is_deleted, FALSE) = FALSE), 0)
+  ) AS total_paid,
+  COALESCE(SUM(fe.total_amount) FILTER (WHERE fe.payment_mode = 'credit' AND COALESCE(fe.is_deleted, FALSE) = FALSE), 0) -
+  COALESCE((SELECT SUM(fsp.amount) FROM fuel_supplier_payments fsp WHERE fsp.supplier_id = fs.id), 0) AS outstanding,
+  COALESCE(SUM(fe.total_amount) FILTER (WHERE COALESCE(fe.is_deleted, FALSE) = FALSE), 0) AS total_purchases,
+  fs.address
 FROM fuel_suppliers fs
 LEFT JOIN fuel_entries fe ON fe.supplier_id = fs.id
-GROUP BY fs.id, fs.name, fs.contact;
+GROUP BY fs.id, fs.name, fs.contact, fs.address;
 
 -- Invoice payment summary
 CREATE OR REPLACE VIEW vw_invoice_summary AS
@@ -615,7 +624,7 @@ CREATE POLICY "Authenticated users can update" ON fuel_suppliers FOR UPDATE TO a
 DROP POLICY IF EXISTS "Authenticated users can read all" ON fuel_entries;
 DROP POLICY IF EXISTS "Authenticated users can insert" ON fuel_entries;
 DROP POLICY IF EXISTS "Authenticated users can update" ON fuel_entries;
-CREATE POLICY "Authenticated users can read all" ON fuel_entries FOR SELECT TO authenticated USING (true);
+CREATE POLICY "Authenticated users can read all" ON fuel_entries FOR SELECT TO authenticated USING (COALESCE(is_deleted, FALSE) = FALSE);
 CREATE POLICY "Authenticated users can insert" ON fuel_entries FOR INSERT TO authenticated WITH CHECK (true);
 CREATE POLICY "Authenticated users can update" ON fuel_entries FOR UPDATE TO authenticated USING (true);
 

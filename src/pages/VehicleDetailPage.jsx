@@ -110,16 +110,26 @@ export default function VehicleDetailPage() {
             <span className="font-medium">Total Fuel Cost</span>
             <span className="text-xl font-bold text-orange-600">{formatCurrency(totalFuel)}</span>
           </div>
-          {fuelEntries.length === 0 ? <p className="text-center py-8 text-muted-foreground">No fuel entries</p> : fuelEntries.map(f => (
-            <Card key={f.id}><CardContent className="p-4 flex items-center justify-between gap-4">
-              <div>
-                <p className="font-semibold">{formatCurrency(f.total_amount)}</p>
-                <p className="text-sm text-muted-foreground">{formatDate(f.entry_date)} · {f.quantity_litres}L @ ₹{f.rate_per_litre}/L</p>
-                {f.fuel_suppliers?.name && <p className="text-xs text-muted-foreground">{f.fuel_suppliers.name}</p>}
-              </div>
-              <Badge variant={f.payment_mode === 'credit' ? 'warning' : 'outline'}>{f.payment_mode}</Badge>
-            </CardContent></Card>
-          ))}
+          {fuelEntries.length === 0 ? <p className="text-center py-8 text-muted-foreground">No fuel entries</p> : fuelEntries.map(f => {
+            const lrText = Number(f.quantity_litres) > 0
+              ? (Number(f.rate_per_litre) > 0 ? `${f.quantity_litres}L @ ₹${f.rate_per_litre}/L` : `${f.quantity_litres}L`)
+              : (Number(f.rate_per_litre) > 0 ? `@ ₹${f.rate_per_litre}/L` : null)
+            return (
+              <Card key={f.id}><CardContent className="p-4 flex items-center justify-between gap-4">
+                <div>
+                  <p className="font-semibold">{formatCurrency(f.total_amount)}</p>
+                  <p className="text-sm text-muted-foreground">
+                    {formatDate(f.entry_date)}{lrText ? ` · ${lrText}` : ''}
+                  </p>
+                  {f.fuel_suppliers?.name && <p className="text-xs text-muted-foreground">Pump: {f.fuel_suppliers.name}</p>}
+                  {f.notes && <p className="text-xs text-muted-foreground mt-0.5">{f.notes}</p>}
+                </div>
+                <Badge variant={f.payment_mode === 'credit' ? 'warning' : 'outline'} className="capitalize">
+                  {f.payment_mode?.replace('_', ' ') || 'cash'}
+                </Badge>
+              </CardContent></Card>
+            )
+          })}
         </TabsContent>
 
         <TabsContent value="pipes" className="mt-4 space-y-3">

@@ -72,7 +72,7 @@ export default function FuelSuppliersPage() {
       {/* Supplier cards — clicking anywhere opens the detail / ledger page */}
       <div className="grid gap-4 md:grid-cols-2">
         {suppliers.map(sup => {
-          const debit   = Number(sup.totalDebit  ?? sup.total_purchases ?? 0)
+          const debit   = Number(sup.totalDebit  ?? sup.total_purchases ?? sup.total_credit_purchases ?? 0)
           const credit  = Number(sup.totalCredit ?? sup.total_paid      ?? 0)
           const due     = Number(sup.outstanding ?? 0)
           const advance = Math.max(0, credit - debit)

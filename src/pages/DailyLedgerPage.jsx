@@ -1,6 +1,6 @@
-import React, { useState, useMemo } from 'react'
+import React, { useState, useMemo, useRef } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { dailyLedgerApi, customersApi, expensesApi } from '@/lib/api'
+import { dailyLedgerApi, customersApi, expensesApi, fuelApi } from '@/lib/api'
 import { formatCurrency, formatDate } from '@/lib/format'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -11,11 +11,20 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   TrendingUp, TrendingDown, IndianRupee, Plus, Search,
-  ArrowUpRight, ArrowDownLeft, Users
+  ArrowUpRight, ArrowDownLeft, Users, Pencil, Trash2
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { supabase } from '@/lib/supabase'
 import LoadingSpinner from '@/components/LoadingSpinner'
+import ConfirmDialog from '@/components/ConfirmDialog'
+import {
+  FuelQuickFields,
+  FuelEditDialog,
+  FUEL_PAYMENT_MODES,
+  formatFuelModeLabel,
+  invalidateFuelRelated,
+  makeRequestId,
+} from '@/components/FuelQuickFields'
 
 // ── Allocate a payment across the customer's unpaid invoices (oldest-first) ──
 // Returns array of { invoice_id, amount } allocations.
@@ -104,6 +113,38 @@ export default function DailyLedgerPage() {
   const [search, setSearch]         = useState('')
   const [catFilter, setCatFilter]   = useState('All')
   const [showEntry, setShowEntry]   = useState(false)
+  const [editingFuel, setEditingFuel]     = useState(null)
+  const [deletingFuel, setDeletingFuel]   = useState(null)
+  const [deletingPending, setDeletingPending] = useState(false)
+
+  function handleInvalidateAll() {
+    invalidateFuelRelated(qc)
+    qc.invalidateQueries({ queryKey: ['customers'] })
+    qc.invalidateQueries({ queryKey: ['customers-summary'] })
+    qc.invalidateQueries({ queryKey: ['payments'] })
+    qc.invalidateQueries({ queryKey: ['expenses'] })
+    qc.invalidateQueries({ queryKey: ['customer-ledger'] })
+    qc.invalidateQueries({ queryKey: ['customer-invoices'] })
+    qc.invalidateQueries({ queryKey: ['customer-payments'] })
+    qc.invalidateQueries({ queryKey: ['customer-summary'] })
+    qc.invalidateQueries({ queryKey: ['invoices'] })
+  }
+
+  async function confirmDeleteFuel() {
+    if (!deletingFuel?.source_id || deletingPending) return
+    setDeletingPending(true)
+    try {
+      const { error } = await fuelApi.deleteEntrySafe(deletingFuel.source_id)
+      if (error) throw new Error(error.message || 'Failed to delete fuel entry')
+      handleInvalidateAll()
+      toast.success('Fuel entry deleted from all ledgers & totals')
+      setDeletingFuel(null)
+    } catch (e) {
+      toast.error(e.message || 'Failed to delete fuel entry')
+    } finally {
+      setDeletingPending(false)
+    }
+  }
 
   const { from, to } = useMemo(() => {
     if (datePreset === 'today')  return { from: todayISO(), to: todayISO() }
@@ -264,12 +305,13 @@ export default function DailyLedgerPage() {
                       <th className="text-left p-3 font-medium">Category</th>
                       <th className="text-right p-3 font-medium text-red-400">Debit (₹)</th>
                       <th className="text-right p-3 font-medium text-green-400">Credit (₹)</th>
+                      <th className="text-right p-3 font-medium w-20">Actions</th>
                     </tr>
                   </thead>
                   <tbody>
                     {filtered.length === 0 && (
                       <tr>
-                        <td colSpan={6} className="text-center py-12 text-muted-foreground">
+                        <td colSpan={7} className="text-center py-12 text-muted-foreground">
                           No transactions found for this period.
                         </td>
                       </tr>
@@ -280,15 +322,53 @@ export default function DailyLedgerPage() {
                         <td className="p-3 max-w-xs">{row.description}</td>
                         <td className="p-3 text-muted-foreground">{row.party}</td>
                         <td className="p-3">
-                          <Badge variant="outline" className={`text-xs ${categoryColor(row.category)}`}>
-                            {row.category}
-                          </Badge>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <Badge variant="outline" className={`text-xs ${categoryColor(row.category)}`}>
+                              {row.category}
+                            </Badge>
+                            {row.source_type === 'fuel' && row.payment_mode && (
+                              <Badge
+                                variant="outline"
+                                className={`text-[10px] px-1.5 py-0 ${
+                                  row.payment_mode === 'credit'
+                                    ? 'border-orange-500/40 text-orange-500 bg-orange-500/10'
+                                    : 'text-muted-foreground'
+                                }`}
+                              >
+                                {formatFuelModeLabel(row.payment_mode)}
+                              </Badge>
+                            )}
+                          </div>
                         </td>
                         <td className="p-3 text-right font-semibold text-red-400">
                           {row.debit > 0 ? formatCurrency(row.debit) : '—'}
                         </td>
                         <td className="p-3 text-right font-semibold text-green-500">
                           {row.credit > 0 ? formatCurrency(row.credit) : '—'}
+                        </td>
+                        <td className="p-3 text-right whitespace-nowrap">
+                          {row.source_type === 'fuel' && row._fuelEntry ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => setEditingFuel(row._fuelEntry)}
+                                className="p-1 text-muted-foreground hover:text-primary rounded"
+                                title="Edit fuel entry"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeletingFuel(row)}
+                                className="p-1 text-muted-foreground hover:text-red-500 rounded"
+                                title="Delete fuel entry"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-muted-foreground/30">—</span>
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -297,6 +377,7 @@ export default function DailyLedgerPage() {
                         <td colSpan={4} className="p-3 text-right">Total</td>
                         <td className="p-3 text-right text-red-400">{formatCurrency(totalDebit)}</td>
                         <td className="p-3 text-right text-green-500">{formatCurrency(totalCredit)}</td>
+                        <td></td>
                       </tr>
                     )}
                   </tbody>
@@ -309,7 +390,7 @@ export default function DailyLedgerPage() {
                   <div className="text-center py-12 text-muted-foreground">No transactions found.</div>
                 )}
                 {filtered.map(row => (
-                  <div key={row.id} className="rounded-lg border p-3 space-y-1">
+                  <div key={row.id} className="rounded-lg border p-3 space-y-1.5">
                     <div className="flex justify-between items-start">
                       <div className="flex-1 min-w-0">
                         <p className="font-medium text-sm truncate">{row.description}</p>
@@ -330,9 +411,45 @@ export default function DailyLedgerPage() {
                         )}
                       </div>
                     </div>
-                    <Badge variant="outline" className={`text-xs ${categoryColor(row.category)}`}>
-                      {row.category}
-                    </Badge>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <Badge variant="outline" className={`text-xs ${categoryColor(row.category)}`}>
+                          {row.category}
+                        </Badge>
+                        {row.source_type === 'fuel' && row.payment_mode && (
+                          <Badge
+                            variant="outline"
+                            className={`text-[10px] px-1.5 py-0 ${
+                              row.payment_mode === 'credit'
+                                ? 'border-orange-500/40 text-orange-500 bg-orange-500/10'
+                                : 'text-muted-foreground'
+                            }`}
+                          >
+                            {formatFuelModeLabel(row.payment_mode)}
+                          </Badge>
+                        )}
+                      </div>
+                      {row.source_type === 'fuel' && row._fuelEntry && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setEditingFuel(row._fuelEntry)}
+                            className="p-1 text-muted-foreground hover:text-primary rounded"
+                            title="Edit fuel entry"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeletingFuel(row)}
+                            className="p-1 text-muted-foreground hover:text-red-500 rounded"
+                            title="Delete fuel entry"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 ))}
                 {filtered.length > 0 && (
@@ -392,20 +509,32 @@ export default function DailyLedgerPage() {
           onClose={() => setShowEntry(false)}
           onSuccess={() => {
             setShowEntry(false)
-            qc.invalidateQueries({ queryKey: ['daily-ledger'] })
-            qc.invalidateQueries({ queryKey: ['dashboard-summary'] })
-            qc.invalidateQueries({ queryKey: ['customers'] })
-            qc.invalidateQueries({ queryKey: ['customers-summary'] })
-            qc.invalidateQueries({ queryKey: ['payments'] })
-            qc.invalidateQueries({ queryKey: ['expenses'] })
-            qc.invalidateQueries({ queryKey: ['customer-ledger'] })
-            qc.invalidateQueries({ queryKey: ['customer-invoices'] })
-            qc.invalidateQueries({ queryKey: ['customer-payments'] })
-            qc.invalidateQueries({ queryKey: ['customer-summary'] })
-            qc.invalidateQueries({ queryKey: ['invoices'] })
+            handleInvalidateAll()
           }}
         />
       )}
+
+      {/* Fuel Edit Dialog */}
+      {editingFuel && (
+        <FuelEditDialog
+          entry={editingFuel}
+          onClose={() => setEditingFuel(null)}
+          onSaved={handleInvalidateAll}
+        />
+      )}
+
+      {/* Fuel Delete Confirmation */}
+      <ConfirmDialog
+        open={Boolean(deletingFuel)}
+        onOpenChange={v => { if (!v && !deletingPending) setDeletingFuel(null) }}
+        title="Delete Fuel Entry?"
+        description={deletingFuel
+          ? `Remove "${deletingFuel.description}" (${formatCurrency(deletingFuel.debit)})? This will safely remove it from Daily Ledger, Petrol Pump Ledger, Vehicle Fuel History, and all totals.`
+          : ''}
+        confirmLabel="Delete Fuel Entry"
+        onConfirm={confirmDeleteFuel}
+        loading={deletingPending}
+      />
     </div>
   )
 }
@@ -425,6 +554,18 @@ function QuickEntryDialog({ onClose, onSuccess }) {
   const [categoryId, setCategoryId] = useState('')
   const [saving, setSaving]       = useState(false)
   const [fieldErrors, setFieldErrors] = useState({})
+
+  // Smart Fuel Expense fields (shown only when entryType==='debit' && txnType==='fuel_expense')
+  const [supplierId, setSupplierId] = useState('')
+  const [vehicleId, setVehicleId]   = useState('')
+  const [fuelLitres, setFuelLitres] = useState('')
+  const [fuelRate, setFuelRate]     = useState('')
+
+  // Double-click + idempotency safeguards
+  const submittingRef      = useRef(false)
+  const clientRequestIdRef = useRef(makeRequestId())
+
+  const isFuelQuick = entryType === 'debit' && txnType === 'fuel_expense'
 
   // New customer fields
   const [ncName,    setNcName]    = useState('')
@@ -482,6 +623,20 @@ function QuickEntryDialog({ onClose, onSuccess }) {
     setTxnType(val === 'credit' ? 'customer_payment' : 'expense')
     setCustomerId('')
     setCustomerSearch('')
+    setSupplierId('')
+    setVehicleId('')
+    setFuelLitres('')
+    setFuelRate('')
+    setFieldErrors({})
+    if (payMode === 'credit') setPayMode('cash')
+  }
+
+  function handleTxnTypeChange(nextTxnType) {
+    setTxnType(nextTxnType)
+    setFieldErrors({})
+    if (nextTxnType !== 'fuel_expense' && payMode === 'credit') {
+      setPayMode('cash')
+    }
   }
 
   async function saveNewCustomer() {
@@ -507,11 +662,20 @@ function QuickEntryDialog({ onClose, onSuccess }) {
   }
 
   async function handleSave() {
+    if (submittingRef.current || saving) return
+
     const errors = {}
     if (!amount || isNaN(Number(amount)) || Number(amount) <= 0) errors.amount = 'Enter a valid amount'
     if (entryType === 'credit' && txnType === 'customer_payment' && !customerId) errors.customer = 'Select a customer'
+    if (isFuelQuick) {
+      if (!supplierId) errors.supplier = 'Select a petrol pump / fuel supplier'
+      if (!vehicleId)  errors.vehicle  = 'Select a vehicle'
+      if (fuelLitres !== '' && (isNaN(Number(fuelLitres)) || Number(fuelLitres) <= 0)) errors.amount = 'Litres must be greater than 0'
+      if (fuelRate   !== '' && (isNaN(Number(fuelRate))   || Number(fuelRate)   <= 0)) errors.amount = 'Rate per litre must be greater than 0'
+    }
     if (Object.keys(errors).length) { setFieldErrors(errors); return }
 
+    submittingRef.current = true
     setSaving(true)
     try {
       // ── CREDIT: Customer Payment Received ──────────────────────────────────
@@ -562,23 +726,32 @@ function QuickEntryDialog({ onClose, onSuccess }) {
         return
       }
 
-      // ── All other entry types go through dailyLedgerApi ───────────────────
+      // ── All other entry types (including Smart Fuel Expense) ────────────────
       const { error } = await dailyLedgerApi.createQuickEntry({
-        entry_type: entryType,
-        transaction_type: txnType,
-        customer_id: customerId || null,
-        amount: Number(amount),
-        description: desc.trim() || null,
+        entry_type:        entryType,
+        transaction_type:  txnType,
+        customer_id:       customerId || null,
+        amount:            Number(amount),
+        description:       desc.trim() || null,
         date,
-        payment_mode: payMode,
-        category_id: categoryId || null,
+        payment_mode:      payMode,
+        category_id:       categoryId || null,
+        vehicle_id:        isFuelQuick ? vehicleId : null,
+        supplier_id:       isFuelQuick ? supplierId : null,
+        quantity_litres:   isFuelQuick && fuelLitres !== '' ? Number(fuelLitres) : null,
+        rate_per_litre:    isFuelQuick && fuelRate   !== '' ? Number(fuelRate)   : null,
+        client_request_id: isFuelQuick ? clientRequestIdRef.current : null,
       })
-      if (error) throw error
-      toast.success('Entry saved successfully!')
+      if (error) throw new Error(error.message || 'Failed to save entry')
+      clientRequestIdRef.current = makeRequestId()
+      toast.success(isFuelQuick
+        ? 'Fuel expense saved & synced across Daily Ledger, Supplier & Vehicle!'
+        : 'Entry saved successfully!')
       onSuccess()
     } catch (e) {
       toast.error(e.message || 'Failed to save entry')
     } finally {
+      submittingRef.current = false
       setSaving(false)
     }
   }
@@ -655,7 +828,7 @@ function QuickEntryDialog({ onClose, onSuccess }) {
               <select
                 className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm"
                 value={txnType}
-                onChange={e => setTxnType(e.target.value)}
+                onChange={e => handleTxnTypeChange(e.target.value)}
               >
                 {txnTypes.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
               </select>
@@ -754,8 +927,28 @@ function QuickEntryDialog({ onClose, onSuccess }) {
               </div>
             )}
 
-            {/* Expense Category */}
-            {(txnType === 'expense' || txnType === 'fuel_expense') && expCats.length > 0 && (
+            {/* Smart Fuel Expense Dynamic Fields */}
+            {isFuelQuick && (
+              <FuelQuickFields
+                supplierId={supplierId}
+                onSupplierChange={setSupplierId}
+                vehicleId={vehicleId}
+                onVehicleChange={setVehicleId}
+                litres={fuelLitres}
+                onLitresChange={setFuelLitres}
+                rate={fuelRate}
+                onRateChange={setFuelRate}
+                amount={amount}
+                onAmountChange={setAmount}
+                payMode={payMode}
+                fieldErrors={fieldErrors}
+                clearError={k => setFieldErrors(f => ({ ...f, [k]: '' }))}
+                supplierRequired={true}
+              />
+            )}
+
+            {/* Expense Category (Business Expense only — not shown for Fuel Expense) */}
+            {txnType === 'expense' && expCats.length > 0 && (
               <div className="space-y-1">
                 <Label>Category (optional)</Label>
                 <select
@@ -776,7 +969,8 @@ function QuickEntryDialog({ onClose, onSuccess }) {
                 <span className="absolute left-3 top-2.5 text-muted-foreground font-semibold">₹</span>
                 <Input
                   type="number"
-                  min="1"
+                  step="0.01"
+                  min="0.01"
                   placeholder="0"
                   className={`pl-7 ${fieldErrors.amount ? 'border-red-500' : ''}`}
                   value={amount}
@@ -800,9 +994,13 @@ function QuickEntryDialog({ onClose, onSuccess }) {
                 value={payMode}
                 onChange={e => setPayMode(e.target.value)}
               >
-                {PAYMENT_MODES.map(m => (
-                  <option key={m} value={m}>{m.charAt(0).toUpperCase() + m.slice(1).replace('_', ' ')}</option>
-                ))}
+                {isFuelQuick
+                  ? FUEL_PAYMENT_MODES.map(m => (
+                      <option key={m.value} value={m.value}>{m.label}</option>
+                    ))
+                  : PAYMENT_MODES.map(m => (
+                      <option key={m} value={m}>{m.charAt(0).toUpperCase() + m.slice(1).replace('_', ' ')}</option>
+                    ))}
               </select>
             </div>
 
