@@ -1,4 +1,5 @@
 import { supabase } from './supabase'
+import { todayLocalISO } from './format'
 import { store, mockDrivers } from './mockData'
 
 // Set to true when DEMO_MODE is active (matches AuthContext)
@@ -23,6 +24,14 @@ function nextJobNumber() {
     .filter(n => !isNaN(n))
   const max = nums.length ? Math.max(...nums) : 0
   return 'BW-2024-' + String(max + 1).padStart(4, '0')
+}
+
+// Quick Entry stores "Other Income" (and the legacy payment fallback) inside the
+// `expenses` table with a text marker. Those rows are INCOME, never expenses.
+export const INCOME_MARKERS = ['[OTHER INCOME]', '[CREDIT']
+export function isIncomeMarkerExpense(description) {
+  const d = String(description || '').trim().toUpperCase()
+  return INCOME_MARKERS.some(m => d.startsWith(m))
 }
 
 // ── Customers ─────────────────────────────────────────────
@@ -299,7 +308,7 @@ export const fuelApi = {
         litres:          qty,
         rate_per_litre:  rate,
         total_amount:    total,
-        entry_date:      data.entry_date || new Date().toISOString().split('T')[0],
+        entry_date:      data.entry_date || todayLocalISO(),
         vehicles:        vehicle  ? { name: vehicle.name,   reg_number: vehicle.reg_number } : (data.vehicles || null),
         fuel_suppliers:  supplier ? { name: supplier.name }                                  : null,
       }
@@ -848,7 +857,7 @@ export const paymentsApi = {
       const rec = {
         ...data,
         id: 'p_new_' + Date.now(),
-        payment_date: data.payment_date || new Date().toISOString().split('T')[0],
+        payment_date: data.payment_date || todayLocalISO(),
         payment_type: data.payment_type || 'regular',
         customers: customer ? { name: customer.name } : null,
         invoices:  invoice  ? { invoice_number: invoice.invoice_number } : null,
@@ -920,7 +929,7 @@ export const expensesApi = {
       const rec = {
         ...data,
         id: 'ex_new_' + Date.now(),
-        expense_date: data.expense_date || new Date().toISOString().split('T')[0],
+        expense_date: data.expense_date || todayLocalISO(),
         vehicles:           vehicle  ? { name: vehicle.name }  : null,
         expense_categories: category ? { name: category.name } : null,
       }
@@ -952,7 +961,7 @@ export const dashboardApi = {
       supabase.from('invoices').select('final_amount, status'),
       supabase.from('payments').select('amount, payment_type'),
       supabase.from('fuel_entries').select('total_amount'),
-      supabase.from('expenses').select('amount, expense_categories(name)'),
+      supabase.from('expenses').select('amount, description, expense_categories(name)'),
     ])
     const totalBilling  = billing.data?.reduce((s, i) => s + Number(i.final_amount), 0) || 0
     // Only count non-advance payments toward totalPayments (advance is a liability until invoice is raised)
@@ -964,6 +973,7 @@ export const dashboardApi = {
     let totalOtherExpense = 0
     if (expenses.data) {
       expenses.data.forEach(e => {
+        if (isIncomeMarkerExpense(e.description)) return   // income rows are not expenses
         const catName = (e.expense_categories?.name || '').toLowerCase()
         if (catName.includes('labour') || catName.includes('labor') || catName.includes('wage')) {
           totalLaborExpense += Number(e.amount || 0)
@@ -1169,14 +1179,16 @@ export const dailyLedgerApi = {
     }
 
     for (const e of (expenses || [])) {
+      const isIncome = isIncomeMarkerExpense(e.description)
+      const cleanDesc = String(e.description || '').replace(/^\[[^\]]*\]\s*/, '')
       rows.push({
         id: `exp_${e.id}`,
         date: e.expense_date,
-        description: e.description || e.expense_categories?.name || 'Expense',
+        description: isIncome ? (cleanDesc || 'Other Income') : (e.description || e.expense_categories?.name || 'Expense'),
         party: e.vehicles?.name || '\u2014',
-        category: e.expense_categories?.name || 'Business Expense',
-        debit: Number(e.amount),
-        credit: 0,
+        category: isIncome ? 'Other Income' : (e.expense_categories?.name || 'Business Expense'),
+        debit: isIncome ? 0 : Number(e.amount),
+        credit: isIncome ? Number(e.amount) : 0,
         source_type: 'expense',
         source_id: e.id,
         payment_mode: e.payment_mode,

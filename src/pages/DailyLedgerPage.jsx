@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { dailyLedgerApi, customersApi, expensesApi, fuelApi } from '@/lib/api'
-import { formatCurrency, formatDate } from '@/lib/format'
+import { formatCurrency, formatDate, todayLocalISO, startOfMonthLocalISO, startOfWeekLocalISO } from '@/lib/format'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -67,21 +67,14 @@ async function syncInvoiceStatus(invoiceId) {
   if (!inv) return
   const totalPaid = (inv.payments || []).reduce((s, p) => s + Number(p.amount || 0), 0)
   const outstanding = Math.max(0, Number(inv.final_amount) - totalPaid)
-  const newStatus = outstanding < 0.01 ? 'paid' : totalPaid > 0.01 ? 'partially_paid' : 'unpaid'
+  const newStatus = outstanding < 0.01 ? 'paid' : totalPaid > 0.01 ? 'partial' : 'unpaid'
   await supabase.from('invoices').update({ status: newStatus }).eq('id', invoiceId)
 }
 
 // ── Date helpers ──────────────────────────────────────────────────────────────
-function todayISO() { return new Date().toISOString().split('T')[0] }
-function startOfMonth() {
-  const d = new Date(); d.setDate(1)
-  return d.toISOString().split('T')[0]
-}
-function startOfWeek() {
-  const d = new Date()
-  d.setDate(d.getDate() - d.getDay())
-  return d.toISOString().split('T')[0]
-}
+function todayISO() { return todayLocalISO() }
+function startOfMonth() { return startOfMonthLocalISO() }
+function startOfWeek() { return startOfWeekLocalISO() }
 
 const CATEGORIES = [
   'All',
@@ -97,7 +90,7 @@ const PAYMENT_MODES = ['cash', 'upi', 'bank_transfer', 'cheque', 'other']
 
 // ── Category color helper ─────────────────────────────────────────────────────
 function categoryColor(cat) {
-  if (cat === 'Payment Received') return 'text-green-500'
+  if (cat === 'Payment Received' || cat === 'Other Income') return 'text-green-500'
   if (cat === 'Customer Billing') return 'text-blue-400'
   if (cat === 'Fuel Expense' || cat === 'Fuel Supplier Payment') return 'text-orange-400'
   return 'text-red-400'
@@ -266,7 +259,7 @@ export default function DailyLedgerPage() {
 
       {/* Tabs */}
       <Tabs defaultValue="ledger">
-        <TabsList className="mb-3">
+        <TabsList className="mb-3 flex-wrap h-auto gap-1 max-w-full">
           <TabsTrigger value="ledger">Transaction Ledger</TabsTrigger>
           <TabsTrigger value="summary">Customer Summary</TabsTrigger>
         </TabsList>
@@ -295,7 +288,7 @@ export default function DailyLedgerPage() {
           {isLoading ? <LoadingSpinner /> : (
             <>
               {/* Desktop Table */}
-              <div className="hidden md:block rounded-lg border overflow-hidden">
+              <div className="hidden md:block rounded-lg border overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead className="bg-muted/50">
                     <tr>
@@ -467,7 +460,7 @@ export default function DailyLedgerPage() {
 
         {/* ── CUSTOMER SUMMARY TAB ── */}
         <TabsContent value="summary">
-          <div className="rounded-lg border overflow-hidden">
+          <div className="rounded-lg border overflow-x-auto">
             <table className="w-full text-sm">
               <thead className="bg-muted/50">
                 <tr>

@@ -1,7 +1,7 @@
 import React from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { vehiclesApi, jobsApi, fuelApi, expensesApi, inventoryApi } from '@/lib/api'
+import { vehiclesApi, jobsApi, fuelApi, expensesApi, inventoryApi, isIncomeMarkerExpense } from '@/lib/api'
 import { formatCurrency, formatDate, formatDepth } from '@/lib/format'
 import LoadingSpinner from '@/components/LoadingSpinner'
 import { JobStatusBadge } from '@/components/StatusBadge'
@@ -52,8 +52,9 @@ export default function VehicleDetailPage() {
   if (isLoading) return <LoadingSpinner />
   if (!summary) return <div className="text-center py-16 text-muted-foreground">Vehicle not found</div>
 
+  const realExpenses = expenses.filter(e => !isIncomeMarkerExpense(e.description))
   const totalFuel = fuelEntries.reduce((s, f) => s + Number(f.total_amount || 0), 0)
-  const totalExpenses = expenses.reduce((s, e) => s + Number(e.amount || 0), 0)
+  const totalExpenses = realExpenses.reduce((s, e) => s + Number(e.amount || 0), 0)
 
   return (
     <div className="space-y-6">
@@ -62,7 +63,7 @@ export default function VehicleDetailPage() {
       <Card>
         <CardContent className="p-6">
           <div className="flex items-center gap-4">
-            <div className="p-3 bg-blue-50 rounded-xl"><Truck className="h-8 w-8 text-blue-600" /></div>
+            <div className="p-3 bg-blue-50 dark:bg-blue-950/40 rounded-xl shrink-0"><Truck className="h-8 w-8 text-blue-600 dark:text-blue-400" /></div>
             <div>
               <h1 className="text-2xl font-bold">{summary.name}</h1>
               <p className="text-muted-foreground">{summary.reg_number}</p>
@@ -84,7 +85,7 @@ export default function VehicleDetailPage() {
           <TabsTrigger value="jobs"><Wrench className="h-4 w-4 mr-1" />Jobs ({jobs.length})</TabsTrigger>
           <TabsTrigger value="fuel"><Fuel className="h-4 w-4 mr-1" />Fuel ({fuelEntries.length})</TabsTrigger>
           <TabsTrigger value="pipes"><Package className="h-4 w-4 mr-1" />Pipes</TabsTrigger>
-          <TabsTrigger value="expenses"><Receipt className="h-4 w-4 mr-1" />Expenses ({expenses.length})</TabsTrigger>
+          <TabsTrigger value="expenses"><Receipt className="h-4 w-4 mr-1" />Expenses ({realExpenses.length})</TabsTrigger>
           <TabsTrigger value="accounting"><Calculator className="h-4 w-4 mr-1" />Accounting</TabsTrigger>
         </TabsList>
 
@@ -106,9 +107,9 @@ export default function VehicleDetailPage() {
         </TabsContent>
 
         <TabsContent value="fuel" className="mt-4 space-y-3">
-          <div className="flex justify-between items-center p-4 bg-orange-50 rounded-lg mb-2">
+          <div className="flex justify-between items-center p-4 bg-orange-50 dark:bg-orange-950/30 border border-orange-200/60 dark:border-orange-900/50 rounded-lg mb-2">
             <span className="font-medium">Total Fuel Cost</span>
-            <span className="text-xl font-bold text-orange-600">{formatCurrency(totalFuel)}</span>
+            <span className="text-xl font-bold text-orange-600 dark:text-orange-400">{formatCurrency(totalFuel)}</span>
           </div>
           {fuelEntries.length === 0 ? <p className="text-center py-8 text-muted-foreground">No fuel entries</p> : fuelEntries.map(f => {
             const lrText = Number(f.quantity_litres) > 0
@@ -148,7 +149,7 @@ export default function VehicleDetailPage() {
         </TabsContent>
 
         <TabsContent value="expenses" className="mt-4 space-y-3">
-          {expenses.length === 0 ? <p className="text-center py-8 text-muted-foreground">No expenses recorded</p> : expenses.map(e => (
+          {realExpenses.length === 0 ? <p className="text-center py-8 text-muted-foreground">No expenses recorded</p> : realExpenses.map(e => (
             <Card key={e.id}><CardContent className="p-4 flex items-center justify-between gap-4">
               <div>
                 <p className="font-semibold">{formatCurrency(e.amount)}</p>
@@ -161,7 +162,7 @@ export default function VehicleDetailPage() {
         </TabsContent>
 
         <TabsContent value="accounting" className="mt-4">
-          <VehicleAccountingTab vehicleId={id} vehicleName={vehicle?.name} fuelEntries={fuelEntries} expenses={expenses} />
+          <VehicleAccountingTab vehicleId={id} vehicleName={vehicle?.name} fuelEntries={fuelEntries} expenses={realExpenses} />
         </TabsContent>
       </Tabs>
     </div>

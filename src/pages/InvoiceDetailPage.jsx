@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { billingApi, paymentsApi } from '@/lib/api'
-import { formatCurrency, formatDate, formatDepth } from '@/lib/format'
+import { formatCurrency, formatDate, formatDepth, todayLocalISO } from '@/lib/format'
 import LoadingSpinner from '@/components/LoadingSpinner'
 import { InvoiceStatusBadge } from '@/components/StatusBadge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -25,7 +25,7 @@ import { buildInvoiceMessage, whatsappShare } from '@/lib/whatsapp'
 function PaymentForm({ invoice, onSave, onCancel, loading, lang }) {
   const balanceDue = Number(invoice.final_amount) - (invoice._totalPaid || 0)
   const [form, setForm] = useState({
-    payment_date: new Date().toISOString().split('T')[0],
+    payment_date: todayLocalISO(),
     amount: balanceDue.toFixed(2),
     payment_mode: 'cash', reference_no: '', notes: '',
   })

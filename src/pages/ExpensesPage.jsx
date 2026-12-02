@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { expensesApi, vehiclesApi } from '@/lib/api'
-import { formatCurrency, formatDate } from '@/lib/format'
+import { expensesApi, vehiclesApi, isIncomeMarkerExpense } from '@/lib/api'
+import { formatCurrency, formatDate, todayLocalISO } from '@/lib/format'
 import PageHeader from '@/components/PageHeader'
 import SearchInput from '@/components/SearchInput'
 import LoadingSpinner from '@/components/LoadingSpinner'
@@ -21,7 +21,7 @@ import { t } from '@/lib/i18n'
 function ExpenseForm({ onSave, onCancel, loading, vehicles, categories }) {
   const [form, setForm] = useState({
     vehicle_id: '', category_id: '',
-    expense_date: new Date().toISOString().split('T')[0],
+    expense_date: todayLocalISO(),
     amount: '', description: '', payment_mode: 'cash',
   })
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }))
@@ -89,9 +89,11 @@ export default function ExpensesPage() {
   })
 
   const filtered = expenses.filter(e =>
-    e.description?.toLowerCase().includes(search.toLowerCase()) ||
-    e.expense_categories?.name?.toLowerCase().includes(search.toLowerCase()) ||
-    e.vehicles?.name?.toLowerCase().includes(search.toLowerCase())
+    !isIncomeMarkerExpense(e.description) && (
+      e.description?.toLowerCase().includes(search.toLowerCase()) ||
+      e.expense_categories?.name?.toLowerCase().includes(search.toLowerCase()) ||
+      e.vehicles?.name?.toLowerCase().includes(search.toLowerCase())
+    )
   )
 
   const total = filtered.reduce((s, e) => s + Number(e.amount || 0), 0)
@@ -102,9 +104,9 @@ export default function ExpensesPage() {
     <div>
       <PageHeader title={t('expenses', lang)} description={lang === 'hi' ? 'सभी व्यावसायिक खर्च' : lang === 'hl' ? 'Sab business kharch' : 'Track all business expenses'} action={() => setShowForm(true)} actionLabel={t('add_expense', lang)} actionIcon={Plus} />
 
-      <div className="p-4 bg-red-50 rounded-lg mb-6 flex items-center justify-between">
-        <span className="font-medium text-red-700">{lang === 'hi' ? 'कुल खर्च (फ़िल्टर किया)' : lang === 'hl' ? 'Total Kharch (Filtered)' : 'Total Expenses (filtered)'}</span>
-        <span className="text-2xl font-bold text-red-700">{formatCurrency(total)}</span>
+      <div className="p-4 bg-red-50 dark:bg-red-950/30 border border-red-200/60 dark:border-red-900/50 rounded-lg mb-6 flex flex-wrap items-center justify-between gap-2">
+        <span className="font-medium text-red-700 dark:text-red-400">{lang === 'hi' ? 'कुल खर्च (फ़िल्टर किया)' : lang === 'hl' ? 'Total Kharch (Filtered)' : 'Total Expenses (filtered)'}</span>
+        <span className="text-2xl font-bold text-red-700 dark:text-red-400">{formatCurrency(total)}</span>
       </div>
 
       <div className="flex flex-col sm:flex-row gap-3 mb-4">

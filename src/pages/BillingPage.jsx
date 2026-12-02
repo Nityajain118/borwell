@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 import { billingApi, customersApi, vehiclesApi, jobsApi } from '@/lib/api'
-import { formatCurrency, formatDate, formatDepth } from '@/lib/format'
+import { formatCurrency, formatDate, formatDepth, todayLocalISO } from '@/lib/format'
 import { calcSlabLineAmount, parseSlabs } from '@/lib/drilling'
 import PageHeader from '@/components/PageHeader'
 import SearchInput from '@/components/SearchInput'
@@ -149,7 +149,7 @@ function CreateInvoiceForm({ onSave, onCancel, loading, customers, vehicles, job
     customer_id: defaultCustomerId || '',
     job_id: defaultJobId || '',
     vehicle_id: '',
-    invoice_date: new Date().toISOString().split('T')[0],
+    invoice_date: todayLocalISO(),
     discount: '0',
     notes: '',
   })

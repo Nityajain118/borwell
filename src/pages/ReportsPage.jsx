@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { customersApi, vehiclesApi, billingApi, paymentsApi, fuelApi, jobsApi } from '@/lib/api'
-import { formatCurrency, formatDate } from '@/lib/format'
+import { formatCurrency, formatDate, todayLocalISO, startOfMonthLocalISO } from '@/lib/format'
 import LoadingSpinner from '@/components/LoadingSpinner'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -14,9 +14,8 @@ import { t } from '@/lib/i18n'
 
 export default function ReportsPage() {
   const { lang } = useLang()
-  const today = new Date()
-  const firstOfMonth = new Date(today.getFullYear(), today.getMonth(), 1).toISOString().split('T')[0]
-  const todayStr = today.toISOString().split('T')[0]
+  const firstOfMonth = startOfMonthLocalISO()
+  const todayStr = todayLocalISO()
   const [from, setFrom] = useState(firstOfMonth)
   const [to, setTo] = useState(todayStr)
 
@@ -85,7 +84,7 @@ export default function ReportsPage() {
           </div>
 
           {vehicleChartData.length > 0 && (
-            <Card>
+            <Card className="overflow-hidden">
               <CardHeader><CardTitle className="text-base">Vehicle Income vs Fuel</CardTitle></CardHeader>
               <CardContent>
                 <ResponsiveContainer width="100%" height={260}>
@@ -145,9 +144,9 @@ export default function ReportsPage() {
                   </div>
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-center">
                     <div className="p-3 bg-muted/30 rounded"><p className="text-xs text-muted-foreground">Jobs</p><p className="text-xl font-bold">{v.total_jobs || 0}</p></div>
-                    <div className="p-3 bg-green-50 rounded"><p className="text-xs text-muted-foreground">Income</p><p className="text-xl font-bold text-green-600">{formatCurrency(v.total_income)}</p></div>
-                    <div className="p-3 bg-orange-50 rounded"><p className="text-xs text-muted-foreground">Fuel</p><p className="text-xl font-bold text-orange-600">{formatCurrency(v.total_fuel_expense)}</p></div>
-                    <div className="p-3 bg-red-50 rounded"><p className="text-xs text-muted-foreground">Other Exp.</p><p className="text-xl font-bold text-red-600">{formatCurrency(v.total_other_expenses)}</p></div>
+                    <div className="p-3 bg-green-50 dark:bg-green-950/30 rounded"><p className="text-xs text-muted-foreground">Income</p><p className="text-xl font-bold text-green-600 dark:text-green-400">{formatCurrency(v.total_income)}</p></div>
+                    <div className="p-3 bg-orange-50 dark:bg-orange-950/30 rounded"><p className="text-xs text-muted-foreground">Fuel</p><p className="text-xl font-bold text-orange-600 dark:text-orange-400">{formatCurrency(v.total_fuel_expense)}</p></div>
+                    <div className="p-3 bg-red-50 dark:bg-red-950/30 rounded"><p className="text-xs text-muted-foreground">Other Exp.</p><p className="text-xl font-bold text-red-600 dark:text-red-400">{formatCurrency(v.total_other_expenses)}</p></div>
                   </div>
                 </CardContent>
               </Card>

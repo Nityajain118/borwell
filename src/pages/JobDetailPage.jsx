@@ -3,7 +3,7 @@ import { useParams, useNavigate, Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { jobsApi, billingApi, vehiclesApi, driversApi } from '@/lib/api'
 import { calcSlabLineAmount, calcDrillingAmount, parseSlabs, validateSlabs } from '@/lib/drilling'
-import { formatDate, formatDepth, formatCurrency } from '@/lib/format'
+import { formatDate, formatDepth, formatCurrency, todayLocalISO } from '@/lib/format'
 import LoadingSpinner from '@/components/LoadingSpinner'
 import { JobStatusBadge, InvoiceStatusBadge, BillingStatusBadge } from '@/components/StatusBadge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -125,7 +125,7 @@ function DrillDetailsModal({ open, onClose, job, onSave, loading, markComplete }
   const { lang } = useLang()
   // Tab 1: Drilling Info
   const [drillingStartDate, setDrillingStartDate] = useState(job?.drilling_start_date || '')
-  const [completionDate, setCompletionDate] = useState(job?.completion_date || new Date().toISOString().split('T')[0])
+  const [completionDate, setCompletionDate] = useState(job?.completion_date || todayLocalISO())
   const [totalDepth, setTotalDepth] = useState(job?.total_depth_ft || '')
   const [waterDepth, setWaterDepth] = useState(job?.water_depth_ft || '')
   const [casingDepth, setCasingDepth] = useState(job?.casing_depth_ft || '')

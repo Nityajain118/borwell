@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { fuelApi, vehiclesApi } from '@/lib/api'
-import { formatCurrency, formatDate } from '@/lib/format'
+import { formatCurrency, formatDate, todayLocalISO } from '@/lib/format'
 import PageHeader from '@/components/PageHeader'
 import SearchInput from '@/components/SearchInput'
 import LoadingSpinner from '@/components/LoadingSpinner'
@@ -22,7 +22,7 @@ import ConfirmDialog from '@/components/ConfirmDialog'
 import { FuelEditDialog, formatLitresRate, formatFuelModeLabel, invalidateFuelRelated, makeRequestId } from '@/components/FuelQuickFields'
 
 function FuelEntryForm({ onSave, onCancel, loading, vehicles, suppliers }) {
-  const today = new Date().toISOString().split('T')[0]
+  const today = todayLocalISO()
   const reqIdRef = React.useRef(makeRequestId())
   const [form, setForm] = useState({
     vehicle_id: '', supplier_id: '', entry_date: today,
@@ -193,11 +193,11 @@ export default function FuelPage() {
 
       {/* ── Petrol Pump Overview ───────────────────────────────── */}
       <div className="mb-6 space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-semibold flex items-center gap-2">
-            <Store className="h-4 w-4 text-orange-500" />Petrol Pump Overview
+            <Store className="h-4 w-4 text-orange-500 shrink-0" />Petrol Pump Overview
           </h2>
-          <Button variant="outline" size="sm" asChild>
+          <Button variant="outline" size="sm" asChild className="max-w-full h-auto py-1.5 whitespace-normal text-left">
             <Link to="/fuel/suppliers">Manage All Suppliers &amp; Outstanding →</Link>
           </Button>
         </div>
@@ -209,7 +209,7 @@ export default function FuelPage() {
           const totDue       = suppliers.reduce((s, sup) => s + Number(sup.outstanding ?? 0), 0)
           const dueCount     = suppliers.filter(sup => Number(sup.outstanding) > 0).length
           return (
-            <div className="rounded-xl border bg-orange-50/50 border-orange-200 p-4 grid grid-cols-2 md:grid-cols-5 gap-3 text-center">
+            <div className="rounded-xl border bg-orange-50/50 dark:bg-orange-950/20 border-orange-200 dark:border-orange-900/50 p-4 grid grid-cols-2 md:grid-cols-5 gap-3 text-center">
               <div><p className="text-xs text-muted-foreground">Total Pumps</p><p className="text-xl font-bold">{suppliers.length}</p></div>
               <div><p className="text-xs text-muted-foreground">Total Purchased</p><p className="text-xl font-bold text-orange-600">{formatCurrency(totPurchases)}</p></div>
               <div><p className="text-xs text-muted-foreground">Total Paid</p><p className="text-xl font-bold text-green-600">{formatCurrency(totPaid)}</p></div>

@@ -257,21 +257,21 @@ export default function CustomersPage() {
     return (
       <Link
         to={`/customers/${c.id}`}
-        className="block group"
+        className="block group min-w-0"
       >
-        <div className="flex items-center gap-3 p-4 rounded-lg border bg-card hover:bg-muted/40 dark:hover:bg-muted/20 active:bg-muted/60 transition-colors cursor-pointer">
+        <div className="flex items-center gap-3 p-4 rounded-lg border bg-card hover:bg-muted/40 dark:hover:bg-muted/20 active:bg-muted/60 transition-colors cursor-pointer min-w-0">
           <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-semibold group-hover:text-primary transition-colors truncate">{c.name}</span>
+            <div className="flex items-center gap-2 flex-wrap min-w-0">
+              <span className="font-semibold group-hover:text-primary transition-colors truncate max-w-full">{c.name}</span>
               {Number(c.outstanding) > 0 && (
-                <Badge variant="destructive" className="text-xs">{formatCurrency(c.outstanding)} due</Badge>
+                <Badge variant="destructive" className="text-xs shrink-0">{formatCurrency(c.outstanding)} due</Badge>
               )}
             </div>
-            <div className="flex items-center gap-4 mt-1 flex-wrap">
-              <span className="flex items-center gap-1 text-sm text-muted-foreground"><Phone className="h-3 w-3" />{c.mobile}</span>
-              {c.village && <span className="flex items-center gap-1 text-sm text-muted-foreground"><MapPin className="h-3 w-3" />{c.village}</span>}
+            <div className="flex items-center gap-x-4 gap-y-1 mt-1 flex-wrap">
+              <span className="flex items-center gap-1 text-sm text-muted-foreground"><Phone className="h-3 w-3 shrink-0" />{c.mobile}</span>
+              {c.village && <span className="flex items-center gap-1 text-sm text-muted-foreground break-words"><MapPin className="h-3 w-3 shrink-0" />{c.village}</span>}
             </div>
-            <div className="flex gap-4 mt-1 text-xs text-muted-foreground">
+            <div className="flex flex-wrap gap-x-4 gap-y-0.5 mt-1 text-xs text-muted-foreground">
               <span>Jobs: {c.total_jobs || c.job_count || 0}</span>
               <span>Billed: {formatCurrency(c.total_billed)}</span>
               <span>Paid: {formatCurrency(c.total_paid)}</span>

@@ -6,7 +6,7 @@ import kushwahaLogo from '@/assets/kushwaha-logo.png'
 import { ledgerApi, billingApi, paymentsApi } from '@/lib/api'
 import { buildLedger, filterLedgerEntries } from '@/lib/ledger'
 import { buildLedgerMessage, whatsappShare } from '@/lib/whatsapp'
-import { formatCurrency, formatDate } from '@/lib/format'
+import { formatCurrency, formatDate, todayLocalISO } from '@/lib/format'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -156,7 +156,7 @@ export default function CustomerLedgerTab({ customer }) {
   const [showPayment, setShowPayment] = useState(false)
   const [paymentType, setPaymentType] = useState('regular') // 'regular' | 'advance'
   const [paymentForm, setPaymentForm] = useState({
-    invoice_id: '', payment_date: new Date().toISOString().split('T')[0],
+    invoice_id: '', payment_date: todayLocalISO(),
     amount: '', payment_mode: 'cash', reference_no: '', notes: '',
   })
 
@@ -205,7 +205,7 @@ export default function CustomerLedgerTab({ customer }) {
       qc.invalidateQueries({ queryKey: ['dashboard-summary'] })
       toast.success('Payment recorded successfully')
       setShowPayment(false)
-      setPaymentForm({ invoice_id: '', payment_date: new Date().toISOString().split('T')[0], amount: '', payment_mode: 'cash', reference_no: '', notes: '' })
+      setPaymentForm({ invoice_id: '', payment_date: todayLocalISO(), amount: '', payment_mode: 'cash', reference_no: '', notes: '' })
       setPaymentType('regular')
     },
     onError: (e) => toast.error(e.message || 'Failed to record payment'),
@@ -260,27 +260,27 @@ export default function CustomerLedgerTab({ customer }) {
   const hasData = allEntries.length > 0
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 min-w-0 max-w-full">
 
       {/* ── Status Banner ──────────────────────────────── */}
       {summary.netPayable > 0 && (
-        <div className="flex items-center gap-3 rounded-lg border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950/30 px-4 py-3">
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-3 rounded-lg border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950/30 px-4 py-3">
           <AlertCircle className="h-5 w-5 text-red-500 shrink-0" />
-          <div className="flex-1">
+          <div className="flex-1 min-w-0">
             <p className="font-semibold text-red-700 dark:text-red-400">Amount Outstanding</p>
-            <p className="text-sm text-red-600 dark:text-red-400">{customer?.name} has an outstanding balance of <strong>{formatCurrency(summary.netPayable)}</strong></p>
+            <p className="text-sm text-red-600 dark:text-red-400 break-words">{customer?.name} has an outstanding balance of <strong>{formatCurrency(summary.netPayable)}</strong></p>
           </div>
-          <span className="text-2xl font-bold text-red-700 dark:text-red-400">{formatCurrency(summary.netPayable)}</span>
+          <span className="text-xl sm:text-2xl font-bold text-red-700 dark:text-red-400 shrink-0">{formatCurrency(summary.netPayable)}</span>
         </div>
       )}
       {summary.advanceBalance > 0 && (
-        <div className="flex items-center gap-3 rounded-lg border border-green-200 dark:border-green-800 bg-green-50 dark:bg-green-950/30 px-4 py-3">
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-3 rounded-lg border border-green-200 dark:border-green-800 bg-green-50 dark:bg-green-950/30 px-4 py-3">
           <CheckCircle2 className="h-5 w-5 text-green-500 shrink-0" />
-          <div className="flex-1">
+          <div className="flex-1 min-w-0">
             <p className="font-semibold text-green-700 dark:text-green-400">Customer has Advance Balance</p>
-            <p className="text-sm text-green-600 dark:text-green-400">{customer?.name} has paid <strong>{formatCurrency(summary.advanceBalance)}</strong> extra. Will be adjusted against future invoices.</p>
+            <p className="text-sm text-green-600 dark:text-green-400 break-words">{customer?.name} has paid <strong>{formatCurrency(summary.advanceBalance)}</strong> extra. Will be adjusted against future invoices.</p>
           </div>
-          <span className="text-2xl font-bold text-green-700 dark:text-green-400">{formatCurrency(summary.advanceBalance)}</span>
+          <span className="text-xl sm:text-2xl font-bold text-green-700 dark:text-green-400 shrink-0">{formatCurrency(summary.advanceBalance)}</span>
         </div>
       )}
       {hasData && summary.closingBalance === 0 && (
@@ -290,15 +290,18 @@ export default function CustomerLedgerTab({ customer }) {
         </div>
       )}
 
-      {/* ── Toolbar ────────────────────────────────────── */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2 flex-wrap">
+      {/* ── Toolbar ──────────────────────────────────────
+          desktop (lg+): filters left, actions right on one row
+          tablet: filters row, then actions wrap into balanced rows
+          mobile: actions form a 2-column grid                      */}
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between min-w-0">
+        <div className="flex items-center gap-2 flex-wrap min-w-0">
           {/* Type filter pills */}
           {['all', 'debit', 'credit'].map(t => (
             <button
               key={t}
               onClick={() => setTypeFilter(t)}
-              className={`px-3 py-1.5 rounded-full text-xs font-semibold capitalize transition-colors border
+              className={`px-3 py-1.5 rounded-full text-xs font-semibold capitalize transition-colors border whitespace-nowrap
                 ${typeFilter === t
                   ? t === 'debit'  ? 'bg-red-100 text-red-700 border-red-200'
                   : t === 'credit' ? 'bg-green-100 text-green-700 border-green-200'
@@ -310,13 +313,13 @@ export default function CustomerLedgerTab({ customer }) {
           ))}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 min-w-0 lg:justify-end">
           <Button
             variant="outline"
             size="sm"
             onClick={handleWhatsApp}
             disabled={waSending}
-            className="gap-2 text-green-700 border-green-300 hover:bg-green-50 dark:text-green-400 dark:border-green-700 dark:hover:bg-green-950/30"
+            className="gap-2 justify-center text-green-700 border-green-300 hover:bg-green-50 dark:text-green-400 dark:border-green-700 dark:hover:bg-green-950/30"
           >
             {waSending ? <Loader2 className="h-4 w-4 animate-spin" /> : <MessageCircle className="h-4 w-4" />}
             WhatsApp
@@ -324,7 +327,7 @@ export default function CustomerLedgerTab({ customer }) {
           <Button
             size="sm"
             onClick={() => setShowPayment(true)}
-            className="gap-2"
+            className="gap-2 justify-center"
           >
             <CreditCard className="h-4 w-4" />
             Record Payment
@@ -333,13 +336,13 @@ export default function CustomerLedgerTab({ customer }) {
             variant="outline"
             size="sm"
             onClick={() => setShowDateFilter(v => !v)}
-            className="gap-1"
+            className="gap-1 justify-center"
           >
             <CalendarRange className="h-4 w-4" />
             Date Filter
             {showDateFilter ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
           </Button>
-          <Button variant="outline" size="sm" onClick={handlePrint} className="gap-1">
+          <Button variant="outline" size="sm" onClick={handlePrint} className="gap-1 justify-center">
             <Printer className="h-4 w-4" />
             Print / PDF
           </Button>
@@ -348,17 +351,17 @@ export default function CustomerLedgerTab({ customer }) {
 
       {/* Date filter */}
       {showDateFilter && (
-        <div className="flex items-center gap-3 p-3 rounded-lg bg-muted/40 border flex-wrap">
-          <div className="flex items-center gap-2">
-            <Label className="text-xs whitespace-nowrap">From</Label>
-            <Input type="date" value={fromDate} onChange={e => setFromDate(e.target.value)} className="h-8 text-xs w-36" />
+        <div className="grid grid-cols-1 sm:flex sm:flex-wrap sm:items-center gap-3 p-3 rounded-lg bg-muted/40 border min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <Label className="text-xs whitespace-nowrap w-10 sm:w-auto">From</Label>
+            <Input type="date" value={fromDate} onChange={e => setFromDate(e.target.value)} className="h-8 text-xs w-full sm:w-36 min-w-0" />
           </div>
-          <div className="flex items-center gap-2">
-            <Label className="text-xs whitespace-nowrap">To</Label>
-            <Input type="date" value={toDate} onChange={e => setToDate(e.target.value)} className="h-8 text-xs w-36" />
+          <div className="flex items-center gap-2 min-w-0">
+            <Label className="text-xs whitespace-nowrap w-10 sm:w-auto">To</Label>
+            <Input type="date" value={toDate} onChange={e => setToDate(e.target.value)} className="h-8 text-xs w-full sm:w-36 min-w-0" />
           </div>
           {(fromDate || toDate) && (
-            <Button variant="ghost" size="sm" onClick={() => { setFromDate(''); setToDate('') }} className="text-xs h-8">
+            <Button variant="ghost" size="sm" onClick={() => { setFromDate(''); setToDate('') }} className="text-xs h-8 justify-self-start">
               Clear
             </Button>
           )}
@@ -377,7 +380,7 @@ export default function CustomerLedgerTab({ customer }) {
       </div>
 
       {/* ── Account Statement Table ─────────────────────── */}
-      <Card>
+      <Card className="min-w-0 overflow-hidden">
         <CardHeader className="pb-0">
           <div className="flex items-center justify-between">
             <CardTitle className="text-sm flex items-center gap-2">

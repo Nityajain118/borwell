@@ -2,7 +2,7 @@ import React, { useState, useMemo } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { jobsApi, customersApi, vehiclesApi, driversApi } from '@/lib/api'
-import { formatDate, formatDepth } from '@/lib/format'
+import { formatDate, formatDepth, todayLocalISO } from '@/lib/format'
 import PageHeader from '@/components/PageHeader'
 import SearchInput from '@/components/SearchInput'
 import LoadingSpinner from '@/components/LoadingSpinner'
@@ -34,7 +34,7 @@ const STATUS_OPTIONS = [
 
 // ─── Add New Borewell Form ────────────────────────────────────
 function AddBoewellForm({ onSave, onCancel, loading, customers, vehicles, drivers }) {
-  const today = new Date().toISOString().split('T')[0]
+  const today = todayLocalISO()
 
   const [form, setForm] = useState({
     // Customer selection

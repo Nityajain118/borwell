@@ -20,6 +20,23 @@ export function formatNumber(n) {
   return new Intl.NumberFormat('en-IN').format(Number(n))
 }
 
+// Local-calendar date helpers (YYYY-MM-DD).
+// NOTE: never use `new Date().toISOString().split('T')[0]` for "today" —
+// that is the UTC date and is yesterday's date in India between 00:00 and 05:30.
+export function toLocalISO(date = new Date()) {
+  const y = date.getFullYear()
+  const m = String(date.getMonth() + 1).padStart(2, '0')
+  const d = String(date.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+export function todayLocalISO() { return toLocalISO(new Date()) }
+export function startOfMonthLocalISO() {
+  const d = new Date(); d.setDate(1); return toLocalISO(d)
+}
+export function startOfWeekLocalISO() {
+  const d = new Date(); d.setDate(d.getDate() - d.getDay()); return toLocalISO(d)
+}
+
 export function formatDepth(ft) {
   if (!ft) return '-'
   return `${Number(ft).toFixed(0)} ft`

@@ -46,7 +46,7 @@ export default function CustomerDetailPage() {
   if (!customer) return <div className="text-center py-16 text-muted-foreground">Customer not found</div>
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0 max-w-full">
       {/* Back */}
       <Button variant="ghost" onClick={() => navigate(-1)} className="gap-2">
         <ArrowLeft className="h-4 w-4" /> Back

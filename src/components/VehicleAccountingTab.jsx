@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { vehicleAccountingApi } from '@/lib/api'
-import { formatCurrency, formatDate } from '@/lib/format'
+import { vehicleAccountingApi, isIncomeMarkerExpense } from '@/lib/api'
+import { formatCurrency, formatDate, todayLocalISO, startOfMonthLocalISO, startOfWeekLocalISO } from '@/lib/format'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -15,8 +15,8 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 
-function todayISO() { return new Date().toISOString().split('T')[0] }
-function startOfMonth() { const d = new Date(); d.setDate(1); return d.toISOString().split('T')[0] }
+function todayISO() { return todayLocalISO() }
+function startOfMonth() { return startOfMonthLocalISO() }
 
 const SVC_KW  = ['depth','drilling','recut','flush','flushing','weld','welding','filter']
 const PIPE_KW = ['pvc','ms pipe','ms 8','ms 9','ms 6','pipe']
@@ -177,7 +177,7 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, fuelEntri
   const { from, to } = useMemo(() => {
     const today = todayISO()
     if (preset === 'today') return { from: today, to: today }
-    if (preset === 'week')  { const d = new Date(); d.setDate(d.getDate() - d.getDay()); return { from: d.toISOString().split('T')[0], to: today } }
+    if (preset === 'week')  return { from: startOfWeekLocalISO(), to: today }
     if (preset === 'month') return { from: startOfMonth(), to: today }
     if (preset === 'all')   return { from: null, to: null }
     return { from: customFrom, to: customTo }
@@ -195,7 +195,7 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, fuelEntri
 
   // Date-filter expenses
   const filtFuel = useMemo(() => fuelEntries.filter(f => (!from || f.entry_date >= from) && (!to || f.entry_date <= to)), [fuelEntries, from, to])
-  const filtExp  = useMemo(() => expenses.filter(e   => (!from || e.expense_date >= from) && (!to || e.expense_date <= to)), [expenses, from, to])
+  const filtExp  = useMemo(() => expenses.filter(e   => !isIncomeMarkerExpense(e.description) && (!from || e.expense_date >= from) && (!to || e.expense_date <= to)), [expenses, from, to])
 
   // Aggregate summary
   const summary = useMemo(() => {
@@ -269,7 +269,7 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, fuelEntri
 
       {/* Sub-tabs */}
       <Tabs defaultValue="jobs">
-        <TabsList>
+        <TabsList className="flex-wrap h-auto gap-1 max-w-full">
           <TabsTrigger value="jobs">Job Accounting ({invoices.length})</TabsTrigger>
           <TabsTrigger value="settlement">Settlement</TabsTrigger>
           <TabsTrigger value="expenses">Expenses</TabsTrigger>
@@ -284,7 +284,7 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, fuelEntri
           {!isLoading && invoices.length > 0 && (
             <>
               {/* Desktop table */}
-              <div className="hidden md:block rounded-lg border overflow-hidden">
+              <div className="hidden md:block rounded-lg border overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead className="bg-muted/50">
                     <tr>

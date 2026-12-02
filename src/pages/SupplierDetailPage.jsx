@@ -6,7 +6,7 @@ import { PrintBrandingHeader, PrintBrandingFooter } from '@/components/PrintBran
 import kushwahaLogo from '@/assets/kushwaha-logo.png'
 import { fuelApi } from '@/lib/api'
 import { buildSupplierLedger, filterSupplierLedger, getActiveCycleEntries } from '@/lib/supplierLedger'
-import { formatCurrency, formatDate } from '@/lib/format'
+import { formatCurrency, formatDate, todayLocalISO } from '@/lib/format'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Button } from '@/components/ui/button'
@@ -45,7 +45,7 @@ function SCard({ label, value, icon: Icon, color = 'text-foreground', bg = 'bg-m
 
 // ─── Transaction Entry Dialog (Feature 1) ───────────────────
 function TransactionEntryDialog({ supplier, open, onClose, onSaveCredit, onSaveDebit, loading }) {
-  const today = new Date().toISOString().split('T')[0]
+  const today = todayLocalISO()
   const [step, setStep] = useState('choose') // 'choose' | 'debit' | 'credit'
   const [creditForm, setCreditForm] = useState({ payment_date: today, amount: '', payment_mode: 'cash', notes: '' })
   const [debitForm, setDebitForm]   = useState({ entry_date: today, amount: '', description: '', vehicle_name: '', notes: '' })

@@ -224,7 +224,7 @@ export default function InventoryPage() {
       </div>
 
       <Tabs defaultValue="stock">
-        <TabsList className="mb-4">
+        <TabsList className="mb-4 flex-wrap h-auto gap-1 max-w-full">
           <TabsTrigger value="stock"><Package className="h-4 w-4 mr-1" />Stock by Vehicle</TabsTrigger>
           <TabsTrigger value="types">Pipe Types</TabsTrigger>
           <TabsTrigger value="history"><History className="h-4 w-4 mr-1" />History</TabsTrigger>

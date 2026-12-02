@@ -41,19 +41,19 @@ export default function PaymentsPage() {
     <div>
       <PageHeader title={t('payments', lang)} description={`${payments.length} ${lang === 'hi' ? 'भुगतान दर्ज' : lang === 'hl' ? 'payments darj' : 'payments recorded'}`} />
 
-      <div className="p-4 bg-green-50 rounded-lg mb-6 flex items-center justify-between">
-        <span className="font-medium text-green-700">{lang === 'hi' ? 'कुल प्राप्त (फ़िल्टर किया)' : lang === 'hl' ? 'Total Mila (Filtered)' : 'Total Received (filtered)'}</span>
-        <span className="text-2xl font-bold text-green-700">{formatCurrency(totalReceived)}</span>
+      <div className="p-4 bg-green-50 dark:bg-green-950/30 border border-green-200/60 dark:border-green-900/50 rounded-lg mb-6 flex flex-wrap items-center justify-between gap-2">
+        <span className="font-medium text-green-700 dark:text-green-400">{lang === 'hi' ? 'कुल प्राप्त (फ़िल्टर किया)' : lang === 'hl' ? 'Total Mila (Filtered)' : 'Total Received (filtered)'}</span>
+        <span className="text-2xl font-bold text-green-700 dark:text-green-400">{formatCurrency(totalReceived)}</span>
       </div>
 
-      <div className="flex flex-col sm:flex-row gap-3 mb-4 flex-wrap">
+      <div className="flex flex-col sm:flex-row gap-3 mb-4 flex-wrap min-w-0">
         <SearchInput value={search} onChange={setSearch} placeholder={t('search_payments', lang)} className="flex-1 min-w-0" />
-        <select className="flex h-10 rounded-md border border-input bg-background px-3 py-2 text-sm" value={customerFilter} onChange={e => setCustomerFilter(e.target.value)}>
+        <select className="flex h-10 w-full sm:w-auto sm:max-w-[220px] max-w-full min-w-0 rounded-md border border-input bg-background px-3 py-2 text-sm" value={customerFilter} onChange={e => setCustomerFilter(e.target.value)}>
           <option value="">{lang === 'hi' ? 'सभी ग्राहक' : lang === 'hl' ? 'Sab Grahak' : 'All Customers'}</option>
           {customers.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
         </select>
-        <input type="date" value={from} onChange={e => setFrom(e.target.value)} className="flex h-10 rounded-md border border-input bg-background px-3 py-2 text-sm" />
-        <input type="date" value={to} onChange={e => setTo(e.target.value)} className="flex h-10 rounded-md border border-input bg-background px-3 py-2 text-sm" />
+        <input type="date" value={from} onChange={e => setFrom(e.target.value)} className="flex h-10 w-full sm:w-auto rounded-md border border-input bg-background px-3 py-2 text-sm" />
+        <input type="date" value={to} onChange={e => setTo(e.target.value)} className="flex h-10 w-full sm:w-auto rounded-md border border-input bg-background px-3 py-2 text-sm" />
       </div>
 
       {filtered.length === 0 ? (
