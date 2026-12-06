@@ -1,126 +1,188 @@
 // ─────────────────────────────────────────────────────────────────────────────
-//  Backup & Restore Engine  –  Borwell Drilling Management System
-//  Works in DEMO_MODE (in-memory store) and Supabase mode.
-//  All data comes directly from the live `store` object in mockData.js.
+//  Live Supabase Backup, CSV Export & Safe Additive Restore Engine
+//  Kushwaha Borewell Management System
+//
+//  • Exports REAL live records from Supabase (never mockData).
+//  • Computes a SHA-256 integrity checksum over the exported payload.
+//  • Validates uploaded backup files (structure, version, table schemas, checksum).
+//  • Restores strictly in foreign-key dependency order using non-destructive
+//    `upsert(..., { onConflict: 'id', ignoreDuplicates: true })` so existing
+//    production rows are NEVER wiped or overwritten.
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { store, mockDrivers, mockExpenseCategories } from './mockData'
+import { supabase } from './supabase'
+import { todayLocalISO } from './format'
 
-const APP_NAME    = 'Borwell Drilling Management System'
-const BACKUP_VERSION = '1.0'
-const SCHEMA_VERSION = '2024.11'
+const APP_NAME       = 'Kushwaha Borewell Management System'
+const BACKUP_VERSION = '2.0'
+const SCHEMA_VERSION = '2026.12'
 
-// ─── BACKUP ──────────────────────────────────────────────────────────────────
+// Tables in strict Foreign-Key parent -> child restore order
+const BACKUP_TABLES = [
+  { key: 'customers',              table: 'customers',              label: 'Customers',              optional: false },
+  { key: 'vehicles',               table: 'vehicles',               label: 'Vehicles',               optional: false },
+  { key: 'drivers',                table: 'drivers',                label: 'Drivers',                optional: false },
+  { key: 'fuel_suppliers',         table: 'fuel_suppliers',         label: 'Fuel Suppliers',         optional: false },
+  { key: 'expense_categories',     table: 'expense_categories',     label: 'Expense Categories',     optional: false },
+  { key: 'pipe_categories',        table: 'pipe_categories',        label: 'Pipe Categories',        optional: false },
+  { key: 'pipe_types',             table: 'pipe_types',             label: 'Pipe Types',             optional: false },
+  { key: 'pipe_stock_master',      table: 'pipe_stock_master',      label: 'Godown / Master Stock',  optional: false },
+  { key: 'pipe_stock_godown',      table: 'pipe_stock_godown',      label: 'Godown Stock (006)',     optional: true  },
+  { key: 'pipe_stock_vehicle',     table: 'pipe_stock_vehicle',     label: 'Vehicle Pipe Stock',     optional: false },
+  { key: 'borewell_jobs',          table: 'borewell_jobs',          label: 'Borewell Jobs',          optional: false },
+  { key: 'job_pipe_usage',         table: 'job_pipe_usage',         label: 'Job Pipe Usage',         optional: false },
+  { key: 'pipe_transactions',      table: 'pipe_transactions',      label: 'Pipe Transactions',      optional: false },
+  { key: 'invoices',               table: 'invoices',               label: 'Invoices',               optional: false },
+  { key: 'invoice_charges',        table: 'invoice_charges',        label: 'Invoice Charges',        optional: false },
+  { key: 'payments',               table: 'payments',               label: 'Payments',               optional: false },
+  { key: 'fuel_entries',           table: 'fuel_entries',           label: 'Fuel Entries',           optional: false },
+  { key: 'fuel_supplier_payments', table: 'fuel_supplier_payments', label: 'Fuel Supplier Payments', optional: false },
+  { key: 'expenses',               table: 'expenses',               label: 'Expenses',               optional: false },
+  { key: 'vehicle_owner_payments', table: 'vehicle_owner_payments', label: 'Owner Settlements',      optional: true  },
+]
+
+function isMissingTableError(error) {
+  if (!error) return false
+  const msg = String(error.message || '')
+  return error.code === '42P01' || error.code === 'PGRST205' || msg.includes('Could not find the table') || msg.includes('does not exist')
+}
+
+async function computeSha256(str) {
+  if (typeof crypto !== 'undefined' && crypto.subtle && typeof TextEncoder !== 'undefined') {
+    const buf = new TextEncoder().encode(str)
+    const digest = await crypto.subtle.digest('SHA-256', buf)
+    return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('')
+  }
+  // Simple fallback hash for non-WebCrypto runtimes
+  let h = 2166136261
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return 'fnv1a-' + (h >>> 0).toString(16)
+}
 
 /**
- * Build a complete JSON backup of the live in-memory store.
- * Returns a plain JS object (not yet serialised).
+ * Fetch exact live row counts for every backup table in Supabase.
  */
-export function buildBackupObject() {
+export async function fetchLiveRecordCounts() {
+  const results = await Promise.all(
+    BACKUP_TABLES.map(async (t) => {
+      const { count, error } = await supabase
+        .from(t.table)
+        .select('id', { count: 'exact', head: true })
+      if (error) {
+        if (t.optional || isMissingTableError(error)) return [t.key, null]
+        throw new Error(`Failed reading ${t.table}: ${error.message}`)
+      }
+      return [t.key, count ?? 0]
+    })
+  )
+  const counts = {}
+  for (const [k, c] of results) {
+    if (c !== null) counts[k] = c
+  }
+  return counts
+}
+
+/**
+ * Build a complete, checksummed JSON backup directly from live Supabase tables.
+ */
+export async function buildBackupObject() {
   const now = new Date().toISOString()
+  const data = {}
+  const record_counts = {}
+
+  const fetched = await Promise.all(
+    BACKUP_TABLES.map(async (t) => {
+      const { data: rows, error } = await supabase.from(t.table).select('*')
+      if (error) {
+        if (t.optional || isMissingTableError(error)) {
+          return { key: t.key, rows: null }
+        }
+        throw new Error(`Backup failed on "${t.table}": ${error.message}`)
+      }
+      return { key: t.key, rows: rows || [] }
+    })
+  )
+
+  for (const item of fetched) {
+    if (item.rows !== null) {
+      data[item.key] = item.rows
+      record_counts[item.key] = item.rows.length
+    }
+  }
+
+  const checksum = await computeSha256(JSON.stringify(data))
+
   return {
     _meta: {
       app:            APP_NAME,
+      source:         'supabase_live',
       backup_version: BACKUP_VERSION,
       schema_version: SCHEMA_VERSION,
       created_at:     now,
-      record_counts: {
-        customers:         store.customers.length,
-        vehicles:          store.vehicles.length,
-        drivers:           mockDrivers.length,
-        fuel_suppliers:    store.fuelSuppliers.length,
-        fuel_entries:      store.fuelEntries.length,
-        supplier_payments: store.supplierPayments.length,
-        jobs:              store.jobs.length,
-        invoices:          store.invoices.length,
-        payments:          store.payments.length,
-        expenses:          store.expenses.length,
-        pipe_categories:   store.pipeCategories.length,
-        pipe_types:        store.pipeTypes.length,
-        stock_master:      store.stockMaster.length,
-        vehicle_stock:     store.vehicleStock.length,
-        pipe_transactions: store.pipeTransactions.length,
-        expense_categories: mockExpenseCategories.length,
-      },
+      checksum_sha256: checksum,
+      record_counts,
     },
-    customers:          JSON.parse(JSON.stringify(store.customers)),
-    vehicles:           JSON.parse(JSON.stringify(store.vehicles)),
-    drivers:            JSON.parse(JSON.stringify(mockDrivers)),
-    fuel_suppliers:     JSON.parse(JSON.stringify(store.fuelSuppliers)),
-    fuel_entries:       JSON.parse(JSON.stringify(store.fuelEntries)),
-    supplier_payments:  JSON.parse(JSON.stringify(store.supplierPayments)),
-    jobs:               JSON.parse(JSON.stringify(store.jobs)),
-    invoices:           JSON.parse(JSON.stringify(store.invoices)),
-    payments:           JSON.parse(JSON.stringify(store.payments)),
-    expenses:           JSON.parse(JSON.stringify(store.expenses)),
-    expense_categories: JSON.parse(JSON.stringify(mockExpenseCategories)),
-    pipe_categories:    JSON.parse(JSON.stringify(store.pipeCategories)),
-    pipe_types:         JSON.parse(JSON.stringify(store.pipeTypes)),
-    stock_master:       JSON.parse(JSON.stringify(store.stockMaster)),
-    vehicle_stock:      JSON.parse(JSON.stringify(store.vehicleStock)),
-    pipe_transactions:  JSON.parse(JSON.stringify(store.pipeTransactions)),
+    ...data,
   }
 }
 
 /**
- * Trigger a browser download of the backup JSON file.
- * Returns the filename used.
+ * Trigger a browser download of the live Supabase JSON backup file.
  */
-export function downloadBackupJSON() {
-  const backup   = buildBackupObject()
+export async function downloadBackupJSON() {
+  const backup   = await buildBackupObject()
   const json     = JSON.stringify(backup, null, 2)
   const blob     = new Blob([json], { type: 'application/json;charset=utf-8' })
   const url      = URL.createObjectURL(blob)
-  const dateStr  = new Date().toISOString().slice(0, 10)
-  const filename = `borwell-backup-${dateStr}.json`
+  const dateStr  = todayLocalISO()
+  const filename = `kushwaha-borewell-backup-${dateStr}.json`
 
-  const a  = document.createElement('a')
-  a.href   = url
+  const a    = document.createElement('a')
+  a.href     = url
   a.download = filename
   document.body.appendChild(a)
   a.click()
   document.body.removeChild(a)
   URL.revokeObjectURL(url)
 
-  // Persist last-backup timestamp in localStorage
   localStorage.setItem('borwell_last_backup', new Date().toISOString())
-
-  return filename
+  return { filename, counts: backup._meta.record_counts }
 }
 
 export function getLastBackupTime() {
   return localStorage.getItem('borwell_last_backup') || null
 }
 
-// ─── CSV EXPORT ───────────────────────────────────────────────────────────────
+export function getLastRestoreTime() {
+  return localStorage.getItem('borwell_last_restore') || null
+}
 
-/**
- * Convert an array of objects to a properly-escaped CSV string.
- * Handles commas, double-quotes, newlines, and UTF-8.
- */
-function toCSV(rows, columns) {
-  if (!rows || rows.length === 0) return columns.map(c => c.label).join(',') + '\n'
+// ─── LIVE CSV EXPORT PER MODULE ──────────────────────────────────────────────
 
-  const escape = (val) => {
-    if (val === null || val === undefined) return ''
-    const str = String(val)
-    if (str.includes(',') || str.includes('"') || str.includes('\n')) {
-      return '"' + str.replace(/"/g, '""') + '"'
-    }
-    return str
+function escapeCSVCell(val) {
+  if (val === null || val === undefined) return ''
+  let str = String(val)
+  // Guard against spreadsheet formula injection
+  if (/^[=+\-@\t\r]/.test(str)) str = `'${str}`
+  if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
+    return '"' + str.replace(/"/g, '""') + '"'
   }
+  return str
+}
 
-  const header = columns.map(c => escape(c.label)).join(',')
-  const body   = rows.map(row =>
-    columns.map(c => escape(typeof c.get === 'function' ? c.get(row) : row[c.key])).join(',')
+function toCSV(rows, columns) {
+  const header = columns.map(c => escapeCSVCell(c.label)).join(',')
+  const body   = (rows || []).map(row =>
+    columns.map(c => escapeCSVCell(typeof c.get === 'function' ? c.get(row) : row[c.key])).join(',')
   )
   return [header, ...body].join('\n')
 }
 
 function triggerCSVDownload(csvStr, filename) {
-  // BOM for Excel UTF-8 compatibility
-  const bom  = '\uFEFF'
-  const blob = new Blob([bom + csvStr], { type: 'text/csv;charset=utf-8' })
+  const blob = new Blob(['\uFEFF' + csvStr], { type: 'text/csv;charset=utf-8' })
   const url  = URL.createObjectURL(blob)
   const a    = document.createElement('a')
   a.href     = url
@@ -131,288 +193,217 @@ function triggerCSVDownload(csvStr, filename) {
   URL.revokeObjectURL(url)
 }
 
-const CSV_MODULES = {
+export const CSV_MODULES = {
   customers: {
-    label:   'Customers',
-    getData: () => store.customers,
+    label: 'Customers',
+    fetch: () => supabase.from('customers').select('*').order('name'),
     columns: [
-      { label: 'ID',         key: 'id' },
       { label: 'Name',       key: 'name' },
       { label: 'Mobile',     key: 'mobile' },
       { label: 'Alt Mobile', key: 'alt_mobile' },
       { label: 'Village',    key: 'village' },
-      { label: 'Notes',      key: 'notes' },
+      { label: 'District',   key: 'district' },
       { label: 'Active',     get: r => r.is_active ? 'Yes' : 'No' },
-      { label: 'Created At', key: 'created_at' },
+      { label: 'Notes',      key: 'notes' },
     ],
   },
   vehicles: {
-    label:   'Vehicles',
-    getData: () => store.vehicles,
+    label: 'Vehicles',
+    fetch: () => supabase.from('vehicles').select('*').order('name'),
     columns: [
-      { label: 'ID',           key: 'id' },
-      { label: 'Name',         key: 'name' },
-      { label: 'Reg Number',   key: 'reg_number' },
-      { label: 'Make',         key: 'make' },
-      { label: 'Model',        key: 'model' },
-      { label: 'Year',         key: 'year' },
-      { label: 'Active',       get: r => r.is_active ? 'Yes' : 'No' },
+      { label: 'Name',       key: 'name' },
+      { label: 'Reg Number', key: 'reg_number' },
+      { label: 'Make',       key: 'make' },
+      { label: 'Model',      key: 'model' },
+      { label: 'Year',       key: 'year' },
+      { label: 'Active',     get: r => r.is_active ? 'Yes' : 'No' },
     ],
   },
   jobs: {
-    label:   'Borewell Jobs',
-    getData: () => store.jobs,
+    label: 'Borewell Jobs',
+    fetch: () => supabase.from('borewell_jobs').select('*, customers(name), vehicles(name)').order('job_date', { ascending: false }),
     columns: [
-      { label: 'Job Number',      key: 'job_number' },
-      { label: 'Customer',        get: r => r.customers?.name || r.customer_id },
-      { label: 'Vehicle',         get: r => r.vehicles?.name || r.vehicle_id || '' },
-      { label: 'Job Date',        key: 'job_date' },
-      { label: 'Location',        key: 'location' },
-      { label: 'Village',         key: 'village' },
-      { label: 'Total Depth (ft)',key: 'total_depth_ft' },
-      { label: 'Water Depth (ft)',key: 'water_depth_ft' },
-      { label: 'Casing Depth (ft)',key: 'casing_depth_ft' },
-      { label: 'Status',          key: 'status' },
-      { label: 'Notes',           key: 'notes' },
-      { label: 'Created At',      key: 'created_at' },
+      { label: 'Job Number',   key: 'job_number' },
+      { label: 'Date',         key: 'job_date' },
+      { label: 'Customer',     get: r => r.customers?.name || '' },
+      { label: 'Vehicle',      get: r => r.vehicles?.name || '' },
+      { label: 'Village',      key: 'village' },
+      { label: 'Depth (ft)',   key: 'total_depth_ft' },
+      { label: 'Status',       key: 'status' },
+      { label: 'Notes',        key: 'notes' },
     ],
   },
-  fuel: {
-    label:   'Fuel Records',
-    getData: () => store.fuelEntries,
-    columns: [
-      { label: 'ID',              key: 'id' },
-      { label: 'Vehicle',         get: r => r.vehicles?.name || r.vehicle_id },
-      { label: 'Supplier',        get: r => r.fuel_suppliers?.name || r.supplier_id || '' },
-      { label: 'Date',            key: 'entry_date' },
-      { label: 'Litres',          key: 'quantity_litres' },
-      { label: 'Rate/Litre (₹)',  key: 'rate_per_litre' },
-      { label: 'Total Amount (₹)',key: 'total_amount' },
-      { label: 'Payment Type',    key: 'payment_type' },
-      { label: 'Amount Paid (₹)', key: 'amount_paid' },
-      { label: 'Notes',           key: 'notes' },
-    ],
-  },
-  fuel_suppliers: {
-    label:   'Fuel Suppliers',
-    getData: () => store.fuelSuppliers,
-    columns: [
-      { label: 'ID',      key: 'id' },
-      { label: 'Name',    key: 'name' },
-      { label: 'Contact', key: 'contact' },
-      { label: 'Address', key: 'address' },
-      { label: 'Active',  get: r => r.is_active ? 'Yes' : 'No' },
-    ],
-  },
-  inventory: {
-    label:   'Pipe Inventory',
-    getData: () => store.stockMaster,
-    columns: [
-      { label: 'Pipe Type',  get: r => r.pipe_types?.name || r.pipe_type_id },
-      { label: 'Size',       get: r => r.pipe_types?.size || '' },
-      { label: 'Unit',       get: r => r.pipe_types?.unit || '' },
-      { label: 'Category',   get: r => r.pipe_types?.pipe_categories?.name || '' },
-      { label: 'Total Stock',key: 'total_stock' },
-    ],
-  },
-  billing: {
-    label:   'Billing / Invoices',
-    getData: () => store.invoices,
+  invoices: {
+    label: 'Invoices',
+    fetch: () => supabase.from('invoices').select('*, customers(name), vehicles(name)').order('invoice_date', { ascending: false }),
     columns: [
       { label: 'Invoice Number', key: 'invoice_number' },
-      { label: 'Customer',       get: r => r.customers?.name || r.customer_id },
-      { label: 'Job Number',     get: r => r.borewell_jobs?.job_number || r.job_id || '' },
-      { label: 'Invoice Date',   key: 'invoice_date' },
-      { label: 'Depth (ft)',     key: 'depth_feet' },
-      { label: 'Rate/ft (₹)',    key: 'rate_per_foot' },
-      { label: 'Basic Amount (₹)', key: 'basic_amount' },
-      { label: 'Extra Charges (₹)', key: 'additional_charges' },
-      { label: 'Discount (₹)',   key: 'discount' },
-      { label: 'Final Amount (₹)', key: 'final_amount' },
-      { label: 'Amount Paid (₹)', key: 'amount_paid' },
-      { label: 'Outstanding (₹)', key: 'outstanding' },
+      { label: 'Date',           key: 'invoice_date' },
+      { label: 'Customer',       get: r => r.customers?.name || '' },
+      { label: 'Vehicle',        get: r => r.vehicles?.name || '' },
+      { label: 'Basic Amount',   key: 'basic_amount' },
+      { label: 'Additional',     key: 'additional_total' },
+      { label: 'Discount',       key: 'discount' },
+      { label: 'Final Amount',   key: 'final_amount' },
       { label: 'Status',         key: 'status' },
     ],
   },
   payments: {
-    label:   'Payments',
-    getData: () => store.payments,
+    label: 'Payments',
+    fetch: () => supabase.from('payments').select('*, customers(name), invoices(invoice_number)').order('payment_date', { ascending: false }),
     columns: [
-      { label: 'ID',            key: 'id' },
-      { label: 'Customer',      get: r => r.customers?.name || r.customer_id },
-      { label: 'Invoice',       get: r => r.invoices?.invoice_number || r.invoice_id || '' },
-      { label: 'Payment Date',  key: 'payment_date' },
-      { label: 'Amount (₹)',    key: 'amount' },
-      { label: 'Payment Mode',  key: 'payment_mode' },
+      { label: 'Date',        key: 'payment_date' },
+      { label: 'Customer',    get: r => r.customers?.name || '' },
+      { label: 'Invoice',     get: r => r.invoices?.invoice_number || '' },
+      { label: 'Amount (INR)',key: 'amount' },
+      { label: 'Mode',        key: 'payment_mode' },
+      { label: 'Reference',   key: 'reference_no' },
+      { label: 'Notes',       key: 'notes' },
+    ],
+  },
+  fuel: {
+    label: 'Fuel Entries',
+    fetch: () => supabase.from('fuel_entries').select('*, vehicles(name), fuel_suppliers(name)').order('entry_date', { ascending: false }),
+    columns: [
+      { label: 'Date',          key: 'entry_date' },
+      { label: 'Vehicle',       get: r => r.vehicles?.name || '' },
+      { label: 'Supplier',      get: r => r.fuel_suppliers?.name || '' },
+      { label: 'Litres',        key: 'quantity_litres' },
+      { label: 'Rate / L',      key: 'rate_per_litre' },
+      { label: 'Total Amount',  key: 'total_amount' },
+      { label: 'Mode',          key: 'payment_mode' },
       { label: 'Notes',         key: 'notes' },
     ],
   },
   expenses: {
-    label:   'Expenses',
-    getData: () => store.expenses,
+    label: 'Expenses',
+    fetch: async () => {
+      const res = await supabase.from('expenses').select('*, vehicles(name), expense_categories(name)').order('expense_date', { ascending: false })
+      if (res.error) return res
+      return { ...res, data: (res.data || []).filter(e => !String(e.description || '').trim().toUpperCase().startsWith('[DELETED]')) }
+    },
     columns: [
-      { label: 'ID',          key: 'id' },
-      { label: 'Vehicle',     get: r => r.vehicles?.name || r.vehicle_id || 'General' },
-      { label: 'Category',    get: r => r.expense_categories?.name || r.category_id || '' },
-      { label: 'Date',        key: 'expense_date' },
-      { label: 'Amount (₹)',  key: 'amount' },
-      { label: 'Description', key: 'description' },
+      { label: 'Date',         key: 'expense_date' },
+      { label: 'Category',     get: r => r.expense_categories?.name || '' },
+      { label: 'Vehicle',      get: r => r.vehicles?.name || 'General' },
+      { label: 'Amount (INR)', key: 'amount' },
+      { label: 'Mode',         key: 'payment_mode' },
+      { label: 'Description',  key: 'description' },
     ],
   },
 }
 
-export { CSV_MODULES }
-
-export function exportModuleCSV(moduleKey) {
+export async function exportModuleCSV(moduleKey) {
   const mod = CSV_MODULES[moduleKey]
   if (!mod) throw new Error(`Unknown export module: ${moduleKey}`)
-  const rows = mod.getData()
+  const { data, error } = await mod.fetch()
+  if (error) throw new Error(error.message || `Failed exporting ${mod.label}`)
+  const rows = data || []
   const csv  = toCSV(rows, mod.columns)
-  const dateStr = new Date().toISOString().slice(0, 10)
-  triggerCSVDownload(csv, `borwell-${moduleKey}-${dateStr}.csv`)
+  const filename = `kushwaha-${moduleKey}-${todayLocalISO()}.csv`
+  triggerCSVDownload(csv, filename)
   return rows.length
 }
 
-// ─── RESTORE ─────────────────────────────────────────────────────────────────
+// ─── VALIDATION & SAFE ADDITIVE RESTORE ──────────────────────────────────────
+
+const REQUIRED_BACKUP_KEYS = ['customers', 'vehicles', 'invoices', 'payments', 'fuel_entries', 'expenses']
 
 /**
- * Validate an uploaded backup object.
- * Returns { valid: boolean, errors: string[], warnings: string[], meta: object }
+ * Validate a parsed JSON backup object (structure + SHA-256 checksum if present).
  */
-export function validateBackup(obj) {
+export async function validateBackup(obj) {
   const errors   = []
   const warnings = []
 
-  if (!obj || typeof obj !== 'object') {
-    return { valid: false, errors: ['File is not a valid JSON object.'], warnings: [], meta: null }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    return { valid: false, errors: ['Backup file must be a JSON object.'], warnings, meta: null }
   }
 
-  const meta = obj._meta
-  if (!meta) {
-    errors.push('Missing backup metadata (_meta). This does not appear to be a Borwell backup file.')
-  } else {
-    if (meta.app !== APP_NAME) {
-      errors.push(`Backup is from a different application: "${meta.app}". Expected: "${APP_NAME}".`)
-    }
-    if (!meta.backup_version) {
-      warnings.push('Backup version is missing; proceeding with caution.')
-    }
-    if (meta.backup_version && meta.backup_version !== BACKUP_VERSION) {
-      warnings.push(`Backup version ${meta.backup_version} differs from current ${BACKUP_VERSION}. Some fields may differ.`)
-    }
+  if (!obj._meta || typeof obj._meta !== 'object') {
+    errors.push('Missing _meta header — not a valid Kushwaha Borewell backup.')
+  } else if (obj._meta.source !== 'supabase_live') {
+    warnings.push('Legacy demo-format backup detected (pre-v2.0). Verify records carefully before restoring.')
   }
 
-  // Check required top-level arrays
-  const required = ['customers', 'vehicles', 'jobs', 'invoices', 'payments', 'expenses',
-                    'fuel_entries', 'fuel_suppliers', 'supplier_payments',
-                    'pipe_categories', 'pipe_types', 'stock_master', 'vehicle_stock', 'pipe_transactions']
-  for (const key of required) {
+  for (const key of REQUIRED_BACKUP_KEYS) {
     if (!Array.isArray(obj[key])) {
-      errors.push(`Missing or invalid data section: "${key}".`)
+      errors.push(`Missing or invalid "${key}" array in backup file.`)
+    }
+  }
+
+  // Verify SHA-256 checksum if present
+  if (errors.length === 0 && obj._meta?.checksum_sha256) {
+    const payloadData = {}
+    for (const t of BACKUP_TABLES) {
+      if (Array.isArray(obj[t.key])) payloadData[t.key] = obj[t.key]
+    }
+    const actual = await computeSha256(JSON.stringify(payloadData))
+    if (actual !== obj._meta.checksum_sha256) {
+      errors.push('Backup file checksum mismatch — file may be corrupted or modified.')
     }
   }
 
   return {
-    valid:    errors.length === 0,
+    valid: errors.length === 0,
     errors,
     warnings,
-    meta:     meta || null,
+    meta: obj._meta || null,
   }
 }
 
 /**
- * Restore a validated backup object into the live store.
- * This is atomic: either all collections are replaced or none are.
- * Returns { success, restoredCounts, error }
+ * Non-destructive additive restore to Supabase in strict FK dependency order.
+ * Inserts missing records using `ignoreDuplicates: true` (never wipes live rows).
  */
-export function restoreFromBackup(backupObj) {
-  // --- Phase 1: Validate ---
-  const { valid, errors } = validateBackup(backupObj)
-  if (!valid) {
-    return { success: false, restoredCounts: null, error: errors.join(' ') }
+export async function restoreFromBackup(backupObj) {
+  const check = await validateBackup(backupObj)
+  if (!check.valid) {
+    return { success: false, error: check.errors.join(' '), restoredCounts: null }
   }
 
-  // --- Phase 2: Snapshot current state (rollback point) ---
-  const snapshot = {
-    customers:         [...store.customers],
-    vehicles:          [...store.vehicles],
-    fuelSuppliers:     [...store.fuelSuppliers],
-    fuelEntries:       [...store.fuelEntries],
-    supplierPayments:  [...store.supplierPayments],
-    jobs:              [...store.jobs],
-    invoices:          [...store.invoices],
-    payments:          [...store.payments],
-    expenses:          [...store.expenses],
-    pipeCategories:    [...store.pipeCategories],
-    pipeTypes:         [...store.pipeTypes],
-    stockMaster:       [...store.stockMaster],
-    vehicleStock:      [...store.vehicleStock],
-    pipeTransactions:  [...store.pipeTransactions],
-  }
+  const restoredCounts = {}
+  const skippedTables  = []
 
-  try {
-    // --- Phase 3: Restore in dependency order ---
-    // Clear + repopulate each array in-place so all existing references stay valid
-
-    function replaceArray(storeArr, newData) {
-      storeArr.splice(0, storeArr.length, ...newData)
+  for (const t of BACKUP_TABLES) {
+    const rows = backupObj[t.key]
+    if (!Array.isArray(rows) || rows.length === 0) {
+      restoredCounts[t.key] = 0
+      continue
     }
 
-    // 1. Independent lookup tables first
-    replaceArray(store.customers,        backupObj.customers        || [])
-    replaceArray(store.vehicles,         backupObj.vehicles         || [])
-    replaceArray(store.fuelSuppliers,    backupObj.fuel_suppliers   || [])
-    replaceArray(store.pipeCategories,   backupObj.pipe_categories  || [])
-    replaceArray(store.pipeTypes,        backupObj.pipe_types       || [])
-
-    // 2. Dependent tables
-    replaceArray(store.jobs,             backupObj.jobs             || [])
-    replaceArray(store.fuelEntries,      backupObj.fuel_entries     || [])
-    replaceArray(store.supplierPayments, backupObj.supplier_payments|| [])
-    replaceArray(store.invoices,         backupObj.invoices         || [])
-    replaceArray(store.payments,         backupObj.payments         || [])
-    replaceArray(store.expenses,         backupObj.expenses         || [])
-    replaceArray(store.stockMaster,      backupObj.stock_master     || [])
-    replaceArray(store.vehicleStock,     backupObj.vehicle_stock    || [])
-    replaceArray(store.pipeTransactions, backupObj.pipe_transactions|| [])
-
-    const restoredCounts = {}
-    for (const [k, v] of Object.entries(backupObj._meta?.record_counts || {})) {
-      restoredCounts[k] = v
-    }
-
-    // Update last-backup timestamp
-    localStorage.setItem('borwell_last_backup', backupObj._meta?.created_at || new Date().toISOString())
-    localStorage.setItem('borwell_last_restore', new Date().toISOString())
-
-    return { success: true, restoredCounts, error: null }
-
-  } catch (e) {
-    // --- Phase 4: Rollback on error ---
-    try {
-      function replaceArray(storeArr, newData) {
-        storeArr.splice(0, storeArr.length, ...newData)
+    // Strip any joined nested objects if a legacy backup had them
+    const cleanRows = rows.map(row => {
+      const out = {}
+      for (const [k, v] of Object.entries(row)) {
+        if (v !== null && typeof v === 'object' && !Array.isArray(v)) continue
+        out[k] = v
       }
-      replaceArray(store.customers,        snapshot.customers)
-      replaceArray(store.vehicles,         snapshot.vehicles)
-      replaceArray(store.fuelSuppliers,    snapshot.fuelSuppliers)
-      replaceArray(store.fuelEntries,      snapshot.fuelEntries)
-      replaceArray(store.supplierPayments, snapshot.supplierPayments)
-      replaceArray(store.jobs,             snapshot.jobs)
-      replaceArray(store.invoices,         snapshot.invoices)
-      replaceArray(store.payments,         snapshot.payments)
-      replaceArray(store.expenses,         snapshot.expenses)
-      replaceArray(store.pipeCategories,   snapshot.pipeCategories)
-      replaceArray(store.pipeTypes,        snapshot.pipeTypes)
-      replaceArray(store.stockMaster,      snapshot.stockMaster)
-      replaceArray(store.vehicleStock,     snapshot.vehicleStock)
-      replaceArray(store.pipeTransactions, snapshot.pipeTransactions)
-    } catch (_) { /* rollback best-effort */ }
+      return out
+    })
 
-    return { success: false, restoredCounts: null, error: `Restore failed and was rolled back: ${e.message}` }
+    // Batch in chunks of 200 for reliability
+    for (let i = 0; i < cleanRows.length; i += 200) {
+      const chunk = cleanRows.slice(i, i + 200)
+      const { error } = await supabase
+        .from(t.table)
+        .upsert(chunk, { onConflict: 'id', ignoreDuplicates: true })
+
+      if (error) {
+        if (t.optional || isMissingTableError(error)) {
+          skippedTables.push(t.table)
+          break
+        }
+        return {
+          success: false,
+          error: `Restore stopped at "${t.label}": ${error.message}`,
+          restoredCounts,
+        }
+      }
+    }
+    restoredCounts[t.key] = cleanRows.length
   }
-}
 
-export function getLastRestoreTime() {
-  return localStorage.getItem('borwell_last_restore') || null
+  localStorage.setItem('borwell_last_restore', new Date().toISOString())
+  return { success: true, error: null, restoredCounts, skippedTables }
 }

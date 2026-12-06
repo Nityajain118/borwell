@@ -1,9 +1,10 @@
-import React, { useState, useRef, useEffect } from 'react'
+import React, { useState, useRef, useEffect, useMemo } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
-import { billingApi, customersApi, vehiclesApi, jobsApi } from '@/lib/api'
+import { billingApi, customersApi, vehiclesApi, jobsApi, inventoryApi } from '@/lib/api'
 import { formatCurrency, formatDate, formatDepth, todayLocalISO } from '@/lib/format'
 import { calcSlabLineAmount, parseSlabs } from '@/lib/drilling'
+import { extractPipeDeductionsFromLineItems, formatPipeQty } from '@/lib/pipeInventory'
 import PageHeader from '@/components/PageHeader'
 import SearchInput from '@/components/SearchInput'
 import LoadingSpinner from '@/components/LoadingSpinner'
@@ -15,7 +16,7 @@ import { Label } from '@/components/ui/label'
 import { Card, CardContent } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Separator } from '@/components/ui/separator'
-import { FileText, Plus, Trash2, ChevronRight } from 'lucide-react'
+import { FileText, Plus, Trash2, ChevronRight, Package, AlertTriangle } from 'lucide-react'
 import { toast } from 'sonner'
 import { useAuth } from '@/contexts/AuthContext'
 import { useLang } from '@/contexts/LangContext'
@@ -144,7 +145,7 @@ function buildLineItemsFromJob(job) {
 }
 
 // ─── Create Invoice Form ─────────────────────────────────────
-function CreateInvoiceForm({ onSave, onCancel, loading, customers, vehicles, jobs, defaultJobId, defaultCustomerId }) {
+function CreateInvoiceForm({ onSave, onCancel, loading, customers, vehicles, jobs, pipeTypes = [], defaultJobId, defaultCustomerId }) {
   const [form, setForm] = useState({
     customer_id: defaultCustomerId || '',
     job_id: defaultJobId || '',
@@ -158,6 +159,30 @@ function CreateInvoiceForm({ onSave, onCancel, loading, customers, vehicles, job
   const [lineItems, setLineItems] = useState([])
   // Extra invoice-level charges (manually added)
   const [extraCharges, setExtraCharges] = useState([])
+  // Per-pipe auto-deduction overrides: { [pipe_type_id]: { checked: boolean, qty: string } }
+  const [pipeOverrides, setPipeOverrides] = useState({})
+
+  const { data: vehicleStockRows = [] } = useQuery({
+    queryKey: ['vehicle-pipe-stock', form.vehicle_id],
+    queryFn: () => inventoryApi.getStockByVehicle(form.vehicle_id).then(r => r.data || []),
+    enabled: Boolean(form.vehicle_id),
+  })
+
+  const pipeCandidates = useMemo(
+    () => (form.vehicle_id ? extractPipeDeductionsFromLineItems(lineItems, pipeTypes, vehicleStockRows) : []),
+    [form.vehicle_id, lineItems, pipeTypes, vehicleStockRows]
+  )
+
+  const resolvedPipeDeductions = useMemo(() => {
+    return pipeCandidates.map(c => {
+      const ov = pipeOverrides[c.pipe_type_id]
+      const qtyStr = ov?.qty !== undefined ? ov.qty : String(c.billedQty)
+      const qtyNum = parseFloat(qtyStr) || 0
+      const canDeduct = qtyNum > 0 && qtyNum <= c.availableQty
+      const checked = ov?.checked !== undefined ? (ov.checked && canDeduct) : c.sufficient
+      return { ...c, qtyStr, qtyNum, canDeduct, checked }
+    })
+  }, [pipeCandidates, pipeOverrides])
 
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }))
 
@@ -241,6 +266,14 @@ function CreateInvoiceForm({ onSave, onCancel, loading, customers, vehicles, job
       amount: lineAmt(it),
     }))
 
+    const pipeDeductions = resolvedPipeDeductions
+      .filter(d => d.checked && d.canDeduct)
+      .map(d => ({
+        pipe_type_id:   d.pipe_type_id,
+        pipe_type_name: d.pipe_type_name,
+        quantity:       d.qtyNum,
+      }))
+
     onSave({
       invoice: {
         ...form,
@@ -252,6 +285,7 @@ function CreateInvoiceForm({ onSave, onCancel, loading, customers, vehicles, job
         line_items: JSON.stringify(lineItemsSnapshot),
       },
       charges: validExtra.map(c => ({ description: c.description, amount: parseFloat(c.amount) })),
+      pipeDeductions,
     })
   }
 
@@ -413,6 +447,84 @@ function CreateInvoiceForm({ onSave, onCancel, loading, customers, vehicles, job
         </div>
       </div>
 
+      {/* ── Vehicle Pipe Inventory Auto-Deduction Preview ─── */}
+      {resolvedPipeDeductions.length > 0 && (
+        <div className="p-3.5 rounded-lg border bg-muted/30 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs uppercase font-semibold text-foreground flex items-center gap-1.5">
+              <Package className="h-3.5 w-3.5 text-primary" />
+              Vehicle Pipe Inventory Deduction
+            </p>
+            <span className="text-[11px] text-muted-foreground">
+              Auto-deducts from assigned vehicle stock on invoice save
+            </span>
+          </div>
+          <div className="space-y-2">
+            {resolvedPipeDeductions.map(item => {
+              const afterQty = Math.max(0, Number((item.availableQty - item.qtyNum).toFixed(2)))
+              return (
+                <div key={item.pipe_type_id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-background px-3 py-2 text-xs">
+                  <label className="flex items-center gap-2 cursor-pointer min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={item.checked}
+                      disabled={!item.canDeduct}
+                      onChange={e => setPipeOverrides(prev => ({
+                        ...prev,
+                        [item.pipe_type_id]: {
+                          qty: prev[item.pipe_type_id]?.qty ?? item.qtyStr,
+                          checked: e.target.checked,
+                        },
+                      }))}
+                      className="h-4 w-4 rounded border-input accent-primary"
+                    />
+                    <div className="min-w-0">
+                      <span className="font-semibold text-foreground">{item.pipe_type_name}</span>
+                      <span className="text-muted-foreground ml-1.5">
+                        (Available: <strong className="text-foreground">{formatPipeQty(item.availableQty)}</strong>)
+                      </span>
+                      {!item.canDeduct && (
+                        <div className="text-[11px] text-amber-600 dark:text-amber-400 flex items-center gap-1 mt-0.5">
+                          <AlertTriangle className="h-3 w-3 shrink-0" />
+                          Insufficient vehicle stock — invoice will still save without deducting
+                        </div>
+                      )}
+                      {item.checked && item.canDeduct && (
+                        <div className="text-[11px] text-green-600 dark:text-green-400 mt-0.5">
+                          Remaining after billing: {formatPipeQty(afterQty)}
+                        </div>
+                      )}
+                    </div>
+                  </label>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="text-muted-foreground">Deduct:</span>
+                    <Input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={item.qtyStr}
+                      onChange={e => {
+                        const nextStr = e.target.value
+                        const nextNum = parseFloat(nextStr) || 0
+                        setPipeOverrides(prev => ({
+                          ...prev,
+                          [item.pipe_type_id]: {
+                            qty: nextStr,
+                            checked: nextNum > 0 && nextNum <= item.availableQty,
+                          },
+                        }))
+                      }}
+                      className="h-7 w-20 text-xs text-right"
+                      aria-label={`Deduct quantity for ${item.pipe_type_name}`}
+                    />
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
+
       {/* ── Invoice Summary ───────────────────────────────── */}
       <div className="p-4 bg-blue-50 border border-blue-200 rounded-lg space-y-1.5">
         <p className="text-xs uppercase font-semibold text-blue-700 mb-2">Invoice Summary</p>
@@ -468,14 +580,44 @@ export default function BillingPage() {
   const { data: customers = [] } = useQuery({ queryKey: ['customers-list'], queryFn: () => customersApi.getAll().then(r => r.data || []) })
   const { data: vehicles = [] }  = useQuery({ queryKey: ['vehicles-list'],  queryFn: () => vehiclesApi.getAll().then(r => r.data || []) })
   const { data: jobs = [] }      = useQuery({ queryKey: ['jobs-all'],       queryFn: () => jobsApi.getAll({}).then(r => r.data || []) })
+  const { data: pipeTypes = [] } = useQuery({ queryKey: ['pipe-types'],     queryFn: () => inventoryApi.getPipeTypes().then(r => r.data || []) })
 
   const createInvoice = useMutation({
-    mutationFn: ({ invoice, charges }) => billingApi.create({ ...invoice, created_by: user?.id }, charges),
-    onSuccess: () => {
+    mutationFn: async ({ invoice, charges, pipeDeductions = [] }) => {
+      const created = await billingApi.create({ ...invoice, created_by: user?.id }, charges)
+      const invObj = created?.data || created
+      let pipeResult = { deducted: [], skipped: [], errors: [] }
+      if (invoice.vehicle_id && invObj?.id && pipeDeductions.length > 0) {
+        pipeResult = await inventoryApi.deductVehiclePipesForInvoice({
+          vehicle_id:     invoice.vehicle_id,
+          job_id:         invoice.job_id || null,
+          invoice_id:     invObj.id,
+          invoice_number: invObj.invoice_number || null,
+          txn_date:       invoice.invoice_date,
+          items:          pipeDeductions,
+          user_id:        user?.id || null,
+        })
+      }
+      return { invoice: invObj, pipeResult }
+    },
+    onSuccess: ({ pipeResult }) => {
       qc.invalidateQueries({ queryKey: ['invoices'] })
       qc.invalidateQueries({ queryKey: ['jobs'] })
+      qc.invalidateQueries({ queryKey: ['job'] })
       qc.invalidateQueries({ queryKey: ['dashboard-summary'] })
-      toast.success(lang === 'hi' ? 'बिल बन गया' : lang === 'hl' ? 'Invoice ban gayi' : 'Invoice created successfully')
+      qc.invalidateQueries({ queryKey: ['all-vehicle-stock'] })
+      qc.invalidateQueries({ queryKey: ['vehicle-pipe-stock'] })
+      qc.invalidateQueries({ queryKey: ['pipe-transactions'] })
+
+      const deductedCount = pipeResult?.deducted?.length || 0
+      const pipeErrors = pipeResult?.errors || []
+      if (deductedCount > 0 && pipeErrors.length === 0) {
+        toast.success(`Invoice created · Deducted ${deductedCount} pipe item(s) from vehicle inventory`)
+      } else if (pipeErrors.length > 0) {
+        toast.warning(`Invoice created, but pipe stock deduction had issues: ${pipeErrors.map(e => `${e.pipe_type_name}: ${e.message}`).join('; ')}`)
+      } else {
+        toast.success(lang === 'hi' ? 'बिल बन गया' : lang === 'hl' ? 'Invoice ban gayi' : 'Invoice created successfully')
+      }
       setShowForm(false)
     },
     onError: (e) => toast.error(e.message || 'Failed to create invoice'),
@@ -564,7 +706,7 @@ export default function BillingPage() {
               onSave={d => createInvoice.mutate(d)}
               onCancel={() => setShowForm(false)}
               loading={createInvoice.isPending}
-              customers={customers} vehicles={vehicles} jobs={jobs}
+              customers={customers} vehicles={vehicles} jobs={jobs} pipeTypes={pipeTypes}
               defaultJobId={preJobId}
               defaultCustomerId={preCustomerId}
             />

@@ -20,12 +20,13 @@ import { useLang } from '@/contexts/LangContext'
 import { t } from '@/lib/i18n'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import { FuelEditDialog, formatLitresRate, formatFuelModeLabel, invalidateFuelRelated, makeRequestId } from '@/components/FuelQuickFields'
+import { detectFuelKind, stripFuelTypeTag } from '@/lib/vehicleFullAccounting'
 
 function FuelEntryForm({ onSave, onCancel, loading, vehicles, suppliers }) {
   const today = todayLocalISO()
   const reqIdRef = React.useRef(makeRequestId())
   const [form, setForm] = useState({
-    vehicle_id: '', supplier_id: '', entry_date: today,
+    vehicle_id: '', supplier_id: '', entry_date: today, fuel_type: 'diesel',
     quantity_litres: '', rate_per_litre: '', payment_mode: 'cash', amount_paid: '', notes: '',
   })
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }))
@@ -73,6 +74,29 @@ function FuelEntryForm({ onSave, onCancel, loading, vehicles, suppliers }) {
         <div className="space-y-1">
           <Label>Date *</Label>
           <Input type="date" value={form.entry_date} onChange={e => set('entry_date', e.target.value)} required />
+        </div>
+        <div className="space-y-1">
+          <Label>Fuel Type *</Label>
+          <div className="grid grid-cols-2 gap-2" role="group" aria-label="Fuel type">
+            {[
+              { value: 'diesel', label: 'Diesel' },
+              { value: 'petrol', label: 'Petrol' },
+            ].map(opt => (
+              <button
+                key={opt.value}
+                type="button"
+                aria-pressed={form.fuel_type === opt.value}
+                onClick={() => set('fuel_type', opt.value)}
+                className={`h-10 rounded-md border text-sm font-medium transition-colors ${
+                  form.fuel_type === opt.value
+                    ? 'border-orange-500 bg-orange-500/10 text-orange-600 dark:text-orange-400'
+                    : 'border-input bg-background text-muted-foreground hover:bg-muted/50'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
         </div>
         <div className="space-y-1">
           <Label>Quantity (Litres) *</Label>
@@ -167,7 +191,7 @@ export default function FuelPage() {
   const filtered = entries.filter(e =>
     (!search || e.vehicles?.name?.toLowerCase().includes(search.toLowerCase()) || e.fuel_suppliers?.name?.toLowerCase().includes(search.toLowerCase()))
   )
-  const totalFuel   = filtered.reduce((s, e) => s + Number(e.total_amount || 0), 0)
+  const totalFuel = filtered.reduce((s, e) => s + Number(e.total_amount || 0), 0)
   const totalLitres = filtered.reduce((s, e) => s + Number(e.quantity_litres || e.litres || 0), 0)
   const totalCredit = filtered.filter(e => e.payment_mode === 'credit').reduce((s, e) => s + Number(e.total_amount || 0) - Number(e.amount_paid || 0), 0)
 
@@ -204,10 +228,10 @@ export default function FuelPage() {
 
         {/* Consolidated bar */}
         {suppliers.length > 0 && (() => {
-          const totPurchases = suppliers.reduce((s, sup) => s + Number(sup.totalDebit  ?? sup.total_purchases ?? sup.total_credit_purchases ?? 0), 0)
-          const totPaid      = suppliers.reduce((s, sup) => s + Number(sup.totalCredit ?? sup.total_paid      ?? 0), 0)
-          const totDue       = suppliers.reduce((s, sup) => s + Number(sup.outstanding ?? 0), 0)
-          const dueCount     = suppliers.filter(sup => Number(sup.outstanding) > 0).length
+          const totPurchases = suppliers.reduce((s, sup) => s + Number(sup.totalDebit ?? sup.total_purchases ?? sup.total_credit_purchases ?? 0), 0)
+          const totPaid = suppliers.reduce((s, sup) => s + Number(sup.totalCredit ?? sup.total_paid ?? 0), 0)
+          const totDue = suppliers.reduce((s, sup) => s + Number(sup.outstanding ?? 0), 0)
+          const dueCount = suppliers.filter(sup => Number(sup.outstanding) > 0).length
           return (
             <div className="rounded-xl border bg-orange-50/50 dark:bg-orange-950/20 border-orange-200 dark:border-orange-900/50 p-4 grid grid-cols-2 md:grid-cols-5 gap-3 text-center">
               <div><p className="text-xs text-muted-foreground">Total Pumps</p><p className="text-xl font-bold">{suppliers.length}</p></div>
@@ -229,9 +253,9 @@ export default function FuelPage() {
         {/* Per-pump clickable cards */}
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {suppliers.map(sup => {
-            const debit   = Number(sup.totalDebit  ?? sup.total_purchases ?? sup.total_credit_purchases ?? 0)
-            const credit  = Number(sup.totalCredit ?? sup.total_paid      ?? 0)
-            const due     = Number(sup.outstanding ?? 0)
+            const debit = Number(sup.totalDebit ?? sup.total_purchases ?? sup.total_credit_purchases ?? 0)
+            const credit = Number(sup.totalCredit ?? sup.total_paid ?? 0)
+            const due = Number(sup.outstanding ?? 0)
             const advance = Math.max(0, credit - debit)
             return (
               <Link key={sup.id} to={`/fuel/suppliers/${sup.id}`}>
@@ -251,8 +275,8 @@ export default function FuelPage() {
                         {due > 0
                           ? <Badge className="bg-red-100 text-red-700 border-red-200 text-xs">Outstanding</Badge>
                           : advance > 0
-                          ? <Badge className="bg-blue-100 text-blue-700 border-blue-200 text-xs">Advance</Badge>
-                          : <Badge className="bg-green-100 text-green-700 border-green-200 text-xs">Settled ✓</Badge>}
+                            ? <Badge className="bg-blue-100 text-blue-700 border-blue-200 text-xs">Advance</Badge>
+                            : <Badge className="bg-green-100 text-green-700 border-green-200 text-xs">Settled ✓</Badge>}
                         <ChevronRight className="h-4 w-4 text-muted-foreground" />
                       </div>
                     </div>
@@ -300,6 +324,8 @@ export default function FuelPage() {
         <div className="grid gap-3">
           {filtered.map(entry => {
             const lrText = formatLitresRate(entry.quantity_litres, entry.rate_per_litre)
+            const fuelKind = detectFuelKind(entry)
+            const cleanNotes = stripFuelTypeTag(entry.notes)
             return (
               <Card key={entry.id}>
                 <CardContent className="p-4">
@@ -307,6 +333,11 @@ export default function FuelPage() {
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-semibold">{entry.vehicles?.name}</span>
+                        {fuelKind !== 'unspecified' && (
+                          <Badge variant="outline" className="text-xs border-orange-500/40 text-orange-600 dark:text-orange-400">
+                            {fuelKind === 'petrol' ? 'Petrol' : 'Diesel'}
+                          </Badge>
+                        )}
                         <Badge variant={entry.payment_mode === 'credit' ? 'warning' : 'outline'}>
                           {formatFuelModeLabel(entry.payment_mode)}
                         </Badge>
@@ -322,7 +353,7 @@ export default function FuelPage() {
                           </Link>
                         )}
                       </div>
-                      {entry.notes && <p className="text-xs text-muted-foreground mt-1">{entry.notes}</p>}
+                      {cleanNotes && <p className="text-xs text-muted-foreground mt-1">{cleanNotes}</p>}
                     </div>
                     <div className="text-right shrink-0 flex flex-col items-end gap-1">
                       <p className="text-lg font-bold text-orange-600">{formatCurrency(entry.total_amount)}</p>

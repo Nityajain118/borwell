@@ -1,15 +1,23 @@
-import React from 'react'
+import React, { useState, useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { dashboardApi } from '@/lib/api'
-import { formatCurrency, formatDate } from '@/lib/format'
+import { buildOverallAccounting } from '@/lib/dashboardAccounting'
+import { formatCurrency, formatDate, todayLocalISO, startOfMonthLocalISO, startOfWeekLocalISO } from '@/lib/format'
 import LoadingSpinner from '@/components/LoadingSpinner'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { JobStatusBadge, InvoiceStatusBadge } from '@/components/StatusBadge'
 import {
+  DashboardDateFilterBar,
+  DashboardOverallAccounting,
+  DashboardVehicleSummary,
+} from '@/components/DashboardAccountingSection'
+import {
   Users, Truck, Wrench, CheckCircle2, IndianRupee,
-  TrendingUp, AlertCircle, Fuel, ArrowRight, Receipt, TrendingDown
+  TrendingUp, AlertCircle, Fuel, ArrowRight, Receipt, TrendingDown,
+  LayoutDashboard, Calculator
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useLang } from '@/contexts/LangContext'
@@ -48,6 +56,12 @@ function Kpi({ title, value, icon: Icon, tone = 'blue', note, valueClass }) {
 export default function Dashboard() {
   const { lang } = useLang()
   const hi = lang === 'hi'
+  const [activeTab, setActiveTab] = useState('overview')
+  const [datePreset, setDatePreset] = useState('all')
+  const [customFrom, setCustomFrom] = useState(startOfMonthLocalISO())
+  const [customTo, setCustomTo] = useState(todayLocalISO())
+  const [sortOrder, setSortOrder] = useState('asc')
+
   const { data: summary, isLoading: summaryLoading } = useQuery({
     queryKey: ['dashboard-summary'],
     queryFn: () => dashboardApi.getSummary().then(r => r.data || {}),
@@ -72,7 +86,44 @@ export default function Dashboard() {
     refetchInterval: 30000,
   })
 
-  if (summaryLoading) return <LoadingSpinner />
+  const {
+    data: overallRaw,
+    isLoading: overallLoading,
+    error: overallError,
+  } = useQuery({
+    queryKey: ['dashboard-summary', 'overall-accounting'],
+    queryFn: async () => {
+      const res = await dashboardApi.getOverallAccountingData()
+      if (res?.error) throw res.error
+      return res?.data || { vehicles: [], invoices: [], fuelEntries: [], expenses: [], payments: [] }
+    },
+    enabled: activeTab !== 'overview',
+    refetchInterval: 30000,
+  })
+
+  const { from, to } = useMemo(() => {
+    const td = todayLocalISO()
+    if (datePreset === 'today') return { from: td, to: td }
+    if (datePreset === 'week')  return { from: startOfWeekLocalISO(), to: td }
+    if (datePreset === 'month') return { from: startOfMonthLocalISO(), to: td }
+    if (datePreset === 'custom') return { from: customFrom || null, to: customTo || null }
+    return { from: null, to: null }
+  }, [datePreset, customFrom, customTo])
+
+  const periodLabel = useMemo(() => {
+    if (datePreset === 'today') return `Today (${formatDate(todayLocalISO())})`
+    if (datePreset === 'week')  return `This Week (${formatDate(from)} – ${formatDate(to)})`
+    if (datePreset === 'month') return `This Month (${formatDate(from)} – ${formatDate(to)})`
+    if (datePreset === 'custom') return `${from ? formatDate(from) : 'Start'} – ${to ? formatDate(to) : 'Today'}`
+    return 'All Time'
+  }, [datePreset, from, to])
+
+  const overallAccounting = useMemo(
+    () => buildOverallAccounting(overallRaw || {}, { from, to, sortOrder }),
+    [overallRaw, from, to, sortOrder]
+  )
+
+  if (summaryLoading && activeTab === 'overview') return <LoadingSpinner />
 
   const stats = summary || {}
 
@@ -107,6 +158,24 @@ export default function Dashboard() {
           </Button>
         </Link>
       </div>
+
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-5 min-w-0">
+        <TabsList className="inline-flex flex-wrap h-auto max-w-full justify-start gap-1">
+          <TabsTrigger value="overview" className="gap-1.5">
+            <LayoutDashboard className="h-4 w-4" />
+            {hi ? 'ओवरव्यू' : 'Overview'}
+          </TabsTrigger>
+          <TabsTrigger value="overall-accounting" className="gap-1.5">
+            <Calculator className="h-4 w-4" />
+            {hi ? 'समग्र अकाउंटिंग' : 'Overall Accounting'}
+          </TabsTrigger>
+          <TabsTrigger value="vehicle-summary" className="gap-1.5">
+            <Truck className="h-4 w-4" />
+            {hi ? 'वाहन-वार सारांश' : 'Vehicle-wise Summary'}
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="overview" className="mt-0 space-y-5 min-w-0">
 
       {/* Operations KPIs */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
@@ -271,6 +340,45 @@ export default function Dashboard() {
           </CardContent>
         </Card>
       </div>
+        </TabsContent>
+
+        <TabsContent value="overall-accounting" className="mt-0 space-y-4 min-w-0">
+          <DashboardDateFilterBar
+            preset={datePreset}
+            onPresetChange={setDatePreset}
+            customFrom={customFrom}
+            onCustomFromChange={setCustomFrom}
+            customTo={customTo}
+            onCustomToChange={setCustomTo}
+          />
+          <DashboardOverallAccounting
+            accounting={overallAccounting}
+            isLoading={overallLoading}
+            error={overallError}
+            from={from}
+            periodLabel={periodLabel}
+            sortOrder={sortOrder}
+            onSortOrderChange={setSortOrder}
+          />
+        </TabsContent>
+
+        <TabsContent value="vehicle-summary" className="mt-0 space-y-4 min-w-0">
+          <DashboardDateFilterBar
+            preset={datePreset}
+            onPresetChange={setDatePreset}
+            customFrom={customFrom}
+            onCustomFromChange={setCustomFrom}
+            customTo={customTo}
+            onCustomToChange={setCustomTo}
+          />
+          <DashboardVehicleSummary
+            accounting={overallAccounting}
+            isLoading={overallLoading}
+            error={overallError}
+            periodLabel={periodLabel}
+          />
+        </TabsContent>
+      </Tabs>
     </div>
   )
 }

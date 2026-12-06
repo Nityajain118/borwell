@@ -276,9 +276,11 @@ export default function Layout() {
               <p className="text-xs text-muted-foreground capitalize">{profile.role}</p>
             </div>
           )}
-          <div className={cn('flex items-center gap-1', collapsed ? 'justify-center' : 'px-1')}>
-            <ThemeToggle className="flex-1 justify-center" />
-          </div>
+          {collapsed && (
+            <div className="flex items-center justify-center">
+              <ThemeToggle />
+            </div>
+          )}
           <Button
             variant="ghost"
             size="sm"

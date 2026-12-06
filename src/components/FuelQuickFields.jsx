@@ -2,6 +2,7 @@ import React, { useState, useMemo, useRef } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { fuelApi, vehiclesApi } from '@/lib/api'
 import { formatCurrency } from '@/lib/format'
+import { detectFuelKind, stripFuelTypeTag } from '@/lib/vehicleFullAccounting'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -173,6 +174,8 @@ export function FuelQuickFields({
   onSupplierChange,
   vehicleId,
   onVehicleChange,
+  fuelType,
+  onFuelTypeChange,
   litres,
   onLitresChange,
   rate,
@@ -272,6 +275,32 @@ export function FuelQuickFields({
         )}
       />
 
+      {onFuelTypeChange && (
+        <div className="space-y-1">
+          <Label>Fuel Type *</Label>
+          <div className="grid grid-cols-2 gap-2" role="group" aria-label="Fuel type">
+            {[
+              { value: 'diesel', label: 'Diesel' },
+              { value: 'petrol', label: 'Petrol' },
+            ].map(opt => (
+              <button
+                key={opt.value}
+                type="button"
+                aria-pressed={fuelType === opt.value}
+                onClick={() => onFuelTypeChange(opt.value)}
+                className={`py-2 px-3 rounded-md border text-sm font-medium transition-colors ${
+                  fuelType === opt.value
+                    ? 'border-orange-500 bg-orange-500/10 text-orange-600 dark:text-orange-400'
+                    : 'border-input bg-background text-muted-foreground hover:bg-muted/50'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-2 gap-3">
         <div className="space-y-1">
           <Label>Fuel Qty (Litres) <span className="text-xs text-muted-foreground">(optional)</span></Label>
@@ -325,14 +354,16 @@ export function FuelQuickFields({
  */
 export function FuelEditDialog({ entry, onClose, onSaved }) {
   const qc = useQueryClient()
+  const detectedKind = detectFuelKind(entry)
   const [supplierId, setSupplierId] = useState(entry?.supplier_id || '')
   const [vehicleId, setVehicleId]   = useState(entry?.vehicle_id || '')
+  const [fuelType, setFuelType]     = useState(detectedKind === 'petrol' ? 'petrol' : 'diesel')
   const [litres, setLitres]         = useState(entry?.quantity_litres ? String(entry.quantity_litres) : '')
   const [rate, setRate]             = useState(entry?.rate_per_litre ? String(entry.rate_per_litre) : '')
   const [amount, setAmount]         = useState(entry?.total_amount ? String(entry.total_amount) : '')
   const [date, setDate]             = useState(entry?.entry_date || '')
   const [payMode, setPayMode]       = useState(entry?.payment_mode || 'cash')
-  const [notes, setNotes]           = useState(entry?.notes || '')
+  const [notes, setNotes]           = useState(stripFuelTypeTag(entry?.notes || ''))
   const [saving, setSaving]         = useState(false)
   const [fieldErrors, setFieldErrors] = useState({})
   const submittingRef = useRef(false)
@@ -358,6 +389,7 @@ export function FuelEditDialog({ entry, onClose, onSaved }) {
         entry_date:       date,
         total_amount:     Number(amount),
         payment_mode:     payMode,
+        fuel_type:        fuelType,
         quantity_litres:  litres === '' ? null : Number(litres),
         rate_per_litre:   rate === '' ? null : Number(rate),
         notes:            notes.trim() || null,
@@ -391,6 +423,8 @@ export function FuelEditDialog({ entry, onClose, onSaved }) {
             onSupplierChange={setSupplierId}
             vehicleId={vehicleId}
             onVehicleChange={setVehicleId}
+            fuelType={fuelType}
+            onFuelTypeChange={setFuelType}
             litres={litres}
             onLitresChange={setLitres}
             rate={rate}

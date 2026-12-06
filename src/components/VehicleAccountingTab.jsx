@@ -1,6 +1,16 @@
-import React, { useState, useMemo } from 'react'
+import React, { useState, useMemo, useEffect } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { vehicleAccountingApi, isIncomeMarkerExpense } from '@/lib/api'
+import { buildVehicleFullAccounting } from '@/lib/vehicleFullAccounting'
+import {
+  downloadJobAccountingCSV,
+  downloadJobAccountingExcel,
+  generateJobAccountingPDF,
+  downloadFullAccountingCSV,
+  downloadFullAccountingExcel,
+  generateFullAccountingPDF,
+} from '@/lib/vehicleAccountingExport'
+import AccountingExportMenu from '@/components/AccountingExportMenu'
 import { formatCurrency, formatDate, todayLocalISO, startOfMonthLocalISO, startOfWeekLocalISO } from '@/lib/format'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -10,8 +20,8 @@ import { Badge } from '@/components/ui/badge'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
-  TrendingUp, TrendingDown, Plus, ChevronDown, ChevronRight,
-  Printer, CheckCircle2, IndianRupee
+  TrendingUp, TrendingDown, Plus, Minus, ChevronDown, ChevronRight,
+  Printer, CheckCircle2, IndianRupee, ArrowUp, ArrowDown, Fuel
 } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -166,13 +176,15 @@ function OwnerPaymentDialog({ vehicleId, remainingPayable, onClose, onSuccess })
 }
 
 // ── Main Component ────────────────────────────────────────────────────────────
-export default function VehicleAccountingTab({ vehicleId, vehicleName, fuelEntries = [], expenses = [] }) {
+export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleReg = '', fuelEntries = [], expenses = [], onSummaryChange }) {
   const qc = useQueryClient()
-  const [preset, setPreset]       = useState('month')
+  const [preset, setPreset]       = useState('all')
   const [customFrom, setCustomFrom] = useState(startOfMonth())
   const [customTo,   setCustomTo]   = useState(todayISO())
   const [expanded,   setExpanded]   = useState(null)
   const [showPayment, setShowPayment] = useState(false)
+  const [showDetails, setShowDetails] = useState(false)
+  const [fullSortOrder, setFullSortOrder] = useState('asc') // Traditional accounting default: Oldest First ↑
 
   const { from, to } = useMemo(() => {
     const today = todayISO()
@@ -183,9 +195,23 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, fuelEntri
     return { from: customFrom, to: customTo }
   }, [preset, customFrom, customTo])
 
+  const periodLabel = useMemo(() => {
+    if (preset === 'today') return `Today (${formatDate(todayISO())})`
+    if (preset === 'week')  return `This Week (${formatDate(from)} – ${formatDate(to)})`
+    if (preset === 'month') return `This Month (${formatDate(from)} – ${formatDate(to)})`
+    if (preset === 'custom') return `${from ? formatDate(from) : 'Start'} – ${to ? formatDate(to) : 'Today'}`
+    return 'All Time'
+  }, [preset, from, to])
+
   const { data: invoices = [], isLoading } = useQuery({
     queryKey: ['vehicle-accounting', vehicleId, from, to],
     queryFn: () => vehicleAccountingApi.getInvoicesByVehicle(vehicleId, { from, to }).then(r => r.data || []),
+  })
+
+  // Shared cached all-time invoices query (already fetched by VehicleDetailPage) for exact Opening Balance
+  const { data: allTimeInvoices = [] } = useQuery({
+    queryKey: ['vehicle-accounting', vehicleId, null, null],
+    queryFn: () => vehicleAccountingApi.getInvoicesByVehicle(vehicleId, { from: null, to: null }).then(r => r.data || []),
   })
 
   const { data: ownerPayments = [] } = useQuery({
@@ -219,64 +245,161 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, fuelEntri
              totalCoShare, totalOwner, totalFuel, totalOthExp, totalVehExp, netProfit, ownerPaid, remaining }
   }, [invoices, filtFuel, filtExp, ownerPayments])
 
+  // Consolidated Traditional Full Accounting (computes chronological running balance & Opening Balance B/F)
+  const fullAccounting = useMemo(() => {
+    const sourceInvoices = (from || to) && allTimeInvoices.length > 0 ? allTimeInvoices : invoices
+    return buildVehicleFullAccounting(sourceInvoices, fuelEntries, expenses, {
+      from,
+      to,
+      sortOrder: fullSortOrder,
+    })
+  }, [allTimeInvoices, invoices, fuelEntries, expenses, from, to, fullSortOrder])
+
+  // Sync active filtered accounting summary with the 4 top summary cards
+  useEffect(() => {
+    onSummaryChange?.({
+      jobCount: summary.jobCount,
+      totalInv: summary.totalInv,
+      totalFuel: summary.totalFuel,
+      totalCoShare: summary.totalCoShare,
+    })
+  }, [summary.jobCount, summary.totalInv, summary.totalFuel, summary.totalCoShare, onSummaryChange])
+
   return (
-    <div className="space-y-5 pb-16">
-      {/* Date Presets */}
-      <div className="flex flex-wrap gap-2 items-center">
-        {[['today','Today'],['week','This Week'],['month','This Month'],['all','All Time'],['custom','Custom']].map(([v,l]) => (
-          <Button key={v} size="sm" variant={preset===v?'default':'outline'} onClick={()=>setPreset(v)}>{l}</Button>
-        ))}
-        {preset==='custom' && (
-          <div className="flex gap-2 items-center flex-wrap">
-            <Input type="date" className="w-32 h-8 text-xs" value={customFrom} onChange={e=>setCustomFrom(e.target.value)} />
-            <span className="text-xs text-muted-foreground">to</span>
-            <Input type="date" className="w-32 h-8 text-xs" value={customTo} onChange={e=>setCustomTo(e.target.value)} />
+    <div className="space-y-4 pb-16">
+      {/* Collapsible Accounting Details Control (collapsed by default) */}
+      <div className="rounded-lg border bg-card/60 px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-sm font-semibold leading-tight">Accounting Details</p>
+            <p className="text-xs text-muted-foreground mt-0.5">View complete financial breakdown.</p>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            aria-expanded={showDetails}
+            onClick={() => setShowDetails(v => !v)}
+            className="gap-1.5 shrink-0"
+          >
+            {showDetails ? <Minus className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+            {showDetails ? 'Hide Details' : 'More Details'}
+          </Button>
+        </div>
+
+        {showDetails && (
+          <div className="space-y-4 mt-4 pt-4 border-t transition-all duration-200">
+            {/* Existing Detailed KPI Cards (hidden by default) */}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <SCard label="Total Jobs"              value={summary.jobCount}                       />
+              <SCard label="Invoice Revenue"         value={formatCurrency(summary.totalInv)}       color="blue" />
+              <SCard label="Service Commission (10%)" value={formatCurrency(summary.totalSvcComm)} color="green" />
+              <SCard label="Pipe Share (100%)"       value={formatCurrency(summary.totalPipeShare)} color="green" />
+              <SCard label="Total Company Share"     value={formatCurrency(summary.totalCoShare)}   color="green" big />
+              <SCard label="Vehicle Owner Share"     value={formatCurrency(summary.totalOwner)}     color="orange" big />
+              <SCard label="Total Vehicle Expenses"  value={formatCurrency(summary.totalVehExp)}    color="red" />
+              <SCard label="Net Vehicle Profit"      value={formatCurrency(summary.netProfit)}      color={summary.netProfit>=0?'green':'red'} big />
+            </div>
+
+            {/* Existing Owner Payment Summary / Settlement Bar (visible only when expanded) */}
+            <Card className="border-primary/20 bg-muted/10">
+              <CardContent className="p-4">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex flex-wrap gap-6">
+                    <div><p className="text-xs text-muted-foreground">Owner Share</p><p className="font-bold text-orange-500">{formatCurrency(summary.totalOwner)}</p></div>
+                    <div><p className="text-xs text-muted-foreground">Already Paid</p><p className="font-bold text-green-500">{formatCurrency(summary.ownerPaid)}</p></div>
+                    <div>
+                      <p className="text-xs text-muted-foreground">Remaining</p>
+                      <p className={`font-bold ${summary.remaining>0?'text-red-500':'text-green-500'}`}>{formatCurrency(summary.remaining)}</p>
+                    </div>
+                  </div>
+                  <div className="flex gap-2">
+                    <Button size="sm" variant="outline" onClick={()=>window.print()} className="gap-1.5"><Printer className="h-4 w-4"/>Print</Button>
+                    <Button size="sm" onClick={()=>setShowPayment(true)} className="gap-1.5"><Plus className="h-4 w-4"/>Record Payment</Button>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
           </div>
         )}
       </div>
 
-      {/* Summary Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <SCard label="Total Jobs"              value={summary.jobCount}                       />
-        <SCard label="Invoice Revenue"         value={formatCurrency(summary.totalInv)}       color="blue" />
-        <SCard label="Service Commission (10%)" value={formatCurrency(summary.totalSvcComm)} color="green" />
-        <SCard label="Pipe Share (100%)"       value={formatCurrency(summary.totalPipeShare)} color="green" />
-        <SCard label="Total Company Share"     value={formatCurrency(summary.totalCoShare)}   color="green" big />
-        <SCard label="Vehicle Owner Share"     value={formatCurrency(summary.totalOwner)}     color="orange" big />
-        <SCard label="Total Vehicle Expenses"  value={formatCurrency(summary.totalVehExp)}    color="red" />
-        <SCard label="Net Vehicle Profit"      value={formatCurrency(summary.netProfit)}      color={summary.netProfit>=0?'green':'red'} big />
-      </div>
-
-      {/* Settlement Bar */}
-      <Card className="border-primary/20 bg-muted/10">
-        <CardContent className="p-4">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex flex-wrap gap-6">
-              <div><p className="text-xs text-muted-foreground">Owner Share</p><p className="font-bold text-orange-500">{formatCurrency(summary.totalOwner)}</p></div>
-              <div><p className="text-xs text-muted-foreground">Already Paid</p><p className="font-bold text-green-500">{formatCurrency(summary.ownerPaid)}</p></div>
-              <div>
-                <p className="text-xs text-muted-foreground">Remaining</p>
-                <p className={`font-bold ${summary.remaining>0?'text-red-500':'text-green-500'}`}>{formatCurrency(summary.remaining)}</p>
-              </div>
+      {/* Date Presets (always visible outside collapsible section) */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap gap-2 items-center">
+          {[['today','Today'],['week','This Week'],['month','This Month'],['all','All Time'],['custom','Custom']].map(([v,l]) => (
+            <Button key={v} size="sm" variant={preset===v?'default':'outline'} onClick={()=>setPreset(v)}>{l}</Button>
+          ))}
+          {preset==='custom' && (
+            <div className="flex gap-2 items-center flex-wrap">
+              <Input type="date" className="w-32 h-8 text-xs" value={customFrom} onChange={e=>setCustomFrom(e.target.value)} />
+              <span className="text-xs text-muted-foreground">to</span>
+              <Input type="date" className="w-32 h-8 text-xs" value={customTo} onChange={e=>setCustomTo(e.target.value)} />
             </div>
-            <div className="flex gap-2">
-              <Button size="sm" variant="outline" onClick={()=>window.print()} className="gap-1.5"><Printer className="h-4 w-4"/>Print</Button>
-              <Button size="sm" onClick={()=>setShowPayment(true)} className="gap-1.5"><Plus className="h-4 w-4"/>Record Payment</Button>
-            </div>
+          )}
+        </div>
+        {!showDetails && (
+          <div className="flex gap-2">
+            <Button size="sm" variant="outline" onClick={()=>window.print()} className="gap-1.5"><Printer className="h-4 w-4"/>Print</Button>
+            <Button size="sm" onClick={()=>setShowPayment(true)} className="gap-1.5"><Plus className="h-4 w-4"/>Record Payment</Button>
           </div>
-        </CardContent>
-      </Card>
+        )}
+      </div>
 
       {/* Sub-tabs */}
       <Tabs defaultValue="jobs">
         <TabsList className="flex-wrap h-auto gap-1 max-w-full">
           <TabsTrigger value="jobs">Job Accounting ({invoices.length})</TabsTrigger>
+          <TabsTrigger value="full">Full Accounting ({fullAccounting.rows.length})</TabsTrigger>
           <TabsTrigger value="settlement">Settlement</TabsTrigger>
           <TabsTrigger value="expenses">Expenses</TabsTrigger>
         </TabsList>
 
         {/* JOB ACCOUNTING */}
-        <TabsContent value="jobs" className="mt-4">
+        <TabsContent value="jobs" className="mt-4 space-y-3">
+          {/* Job Accounting Independent Export Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-2 text-xs">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
+              <span className="font-semibold text-foreground">Job Accounting</span>
+              <span>Jobs: <strong className="text-foreground">{summary.jobCount}</strong></span>
+              <span>Total: <strong className="text-foreground">{formatCurrency(summary.totalInv)}</strong></span>
+              <span>Co. Share: <strong className="text-green-600 dark:text-green-400">{formatCurrency(summary.totalCoShare)}</strong></span>
+              <span>Owner Share: <strong className="text-orange-400">{formatCurrency(summary.totalOwner)}</strong></span>
+            </div>
+            <AccountingExportMenu
+              reportType="job"
+              disabled={isLoading || invoices.length === 0}
+              buttonClassName="h-7 px-2.5 text-xs"
+              onExportExcel={() => downloadJobAccountingExcel({
+                invoices,
+                summary,
+                meta: { vehicleName, vehicleReg, periodLabel },
+              })}
+              onExportCSV={() => downloadJobAccountingCSV({
+                invoices,
+                summary,
+                meta: { vehicleName, vehicleReg, periodLabel },
+              })}
+              onGeneratePDF={() => generateJobAccountingPDF({
+                invoices,
+                summary,
+                meta: { vehicleName, vehicleReg, periodLabel },
+              })}
+              shareMeta={{
+                reportTitle: 'JOB ACCOUNTING REPORT',
+                vehicleName,
+                vehicleReg,
+                periodLabel,
+                summaryLines: [
+                  `Total Jobs: ${summary.jobCount}`,
+                  `Total Job Amount: ${formatCurrency(summary.totalInv)}`,
+                  `Company Share: ${formatCurrency(summary.totalCoShare)}`,
+                  `Owner Share: ${formatCurrency(summary.totalOwner)}`,
+                ],
+              }}
+            />
+          </div>
+
           {isLoading && <p className="text-center py-8 text-muted-foreground">Loading…</p>}
           {!isLoading && invoices.length === 0 && (
             <p className="text-center py-8 text-muted-foreground">No invoiced jobs found for this period.</p>
@@ -357,6 +480,273 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, fuelEntri
                 ))}
               </div>
             </>
+          )}
+        </TabsContent>
+
+        {/* FULL ACCOUNTING — Traditional Columnar Ledger (Jobs + Fuel + Other Expenses) */}
+        <TabsContent value="full" className="mt-4 space-y-4">
+          {/* Minimal Financial Summary Cards */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+            <Card>
+              <CardContent className="p-3">
+                <p className="text-xs text-muted-foreground leading-tight mb-1">Total Job Revenue</p>
+                <p className="text-base font-bold text-blue-500">{formatCurrency(fullAccounting.totals.totalJobRevenue)}</p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  Owner Share: {formatCurrency(fullAccounting.totals.totalOwnerShare)}
+                </p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-3">
+                <p className="text-xs text-muted-foreground leading-tight mb-1">Company Share Earned</p>
+                <p className="text-base font-bold text-green-600 dark:text-green-400">{formatCurrency(fullAccounting.totals.totalCompanyShare)}</p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  Svc {formatCurrency(fullAccounting.totals.totalServiceComm)} + Pipe {formatCurrency(fullAccounting.totals.totalPipeShare)}
+                </p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-3">
+                <p className="text-xs text-muted-foreground leading-tight mb-1">Total Fuel Expense</p>
+                <p className="text-base font-bold text-red-500">{formatCurrency(fullAccounting.totals.totalFuel)}</p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  {fullAccounting.totals.fuelEntryCount} {fullAccounting.totals.fuelEntryCount === 1 ? 'entry' : 'entries'}
+                  {fullAccounting.totals.totalLitres > 0 ? ` · ${fullAccounting.totals.totalLitres} L` : ''}
+                </p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-3">
+                <p className="text-xs text-muted-foreground leading-tight mb-1">Other Expenses</p>
+                <p className="text-base font-bold text-red-500">{formatCurrency(fullAccounting.totals.totalOtherExpenses)}</p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  Total Exp: {formatCurrency(fullAccounting.totals.totalExpenses)}
+                </p>
+              </CardContent>
+            </Card>
+            <Card className="col-span-2 sm:col-span-1">
+              <CardContent className="p-3">
+                <p className="text-xs text-muted-foreground leading-tight mb-1">
+                  {fullAccounting.hasOpeningBalance ? 'Closing Balance' : 'Net Profit / Remaining'}
+                </p>
+                <p className={`text-base font-bold ${fullAccounting.closingBalance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
+                  {formatCurrency(fullAccounting.closingBalance)}
+                </p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  {fullAccounting.hasOpeningBalance
+                    ? `B/F ${formatCurrency(fullAccounting.openingBalance)} · Period ${formatCurrency(fullAccounting.totals.netProfit)}`
+                    : 'Company Share − Expenses'}
+                </p>
+              </CardContent>
+            </Card>
+          </div>
+
+          {/* Compact Fuel Accounting Summary + Traditional Sort Controls */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-2 text-xs">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground">
+              <span className="font-semibold text-foreground inline-flex items-center gap-1.5">
+                <Fuel className="h-3.5 w-3.5 text-orange-500" />
+                Fuel Accounting:
+              </span>
+              <span>
+                Diesel: <strong className="text-foreground">{fullAccounting.totals.dieselLitres} L</strong>
+              </span>
+              <span>
+                Petrol: <strong className="text-foreground">{fullAccounting.totals.petrolLitres} L</strong>
+              </span>
+              {fullAccounting.totals.unspecifiedLitres > 0 && (
+                <span>
+                  Untagged: <strong className="text-foreground">{fullAccounting.totals.unspecifiedLitres} L</strong>
+                </span>
+              )}
+              <span>
+                Entries: <strong className="text-foreground">{fullAccounting.totals.fuelEntryCount}</strong>
+              </span>
+              <span>
+                Total: <strong className="text-red-500">{formatCurrency(fullAccounting.totals.totalFuel)}</strong>
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="inline-flex items-center gap-1" role="group" aria-label="Sort accounting entries">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={fullSortOrder === 'asc' ? 'default' : 'outline'}
+                  onClick={() => setFullSortOrder('asc')}
+                  className="h-7 px-2.5 text-xs gap-1"
+                  aria-pressed={fullSortOrder === 'asc'}
+                >
+                  Oldest First
+                  <ArrowUp className="h-3 w-3" />
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={fullSortOrder === 'desc' ? 'default' : 'outline'}
+                  onClick={() => setFullSortOrder('desc')}
+                  className="h-7 px-2.5 text-xs gap-1"
+                  aria-pressed={fullSortOrder === 'desc'}
+                >
+                  Newest First
+                  <ArrowDown className="h-3 w-3" />
+                </Button>
+              </div>
+              <AccountingExportMenu
+                reportType="full"
+                disabled={isLoading || (fullAccounting.rows.length === 0 && !fullAccounting.hasOpeningBalance)}
+                buttonClassName="h-7 px-2.5 text-xs"
+                onExportExcel={() => downloadFullAccountingExcel({
+                  fullAccounting,
+                  meta: { vehicleName, vehicleReg, periodLabel, from, sortOrder: fullSortOrder },
+                })}
+                onExportCSV={() => downloadFullAccountingCSV({
+                  fullAccounting,
+                  meta: { vehicleName, vehicleReg, periodLabel, from, sortOrder: fullSortOrder },
+                })}
+                onGeneratePDF={() => generateFullAccountingPDF({
+                  fullAccounting,
+                  meta: { vehicleName, vehicleReg, periodLabel, from, sortOrder: fullSortOrder },
+                })}
+                shareMeta={{
+                  reportTitle: 'FULL ACCOUNTING REPORT',
+                  vehicleName,
+                  vehicleReg,
+                  periodLabel,
+                  summaryLines: [
+                    `Total Job Revenue: ${formatCurrency(fullAccounting.totals.totalJobRevenue)}`,
+                    `Company Share Earned: ${formatCurrency(fullAccounting.totals.totalCompanyShare)}`,
+                    `Total Fuel Expense: ${formatCurrency(fullAccounting.totals.totalFuel)} (${fullAccounting.totals.totalLitres} L)`,
+                    `Other Expenses: ${formatCurrency(fullAccounting.totals.totalOtherExpenses)}`,
+                    `${fullAccounting.hasOpeningBalance ? 'Closing Balance' : 'Net Profit'}: ${formatCurrency(fullAccounting.closingBalance)}`,
+                  ],
+                }}
+              />
+            </div>
+          </div>
+
+          {isLoading ? (
+            <p className="text-center py-8 text-muted-foreground">Loading…</p>
+          ) : fullAccounting.rows.length === 0 && !fullAccounting.hasOpeningBalance ? (
+            <p className="text-center py-8 text-muted-foreground">No accounting transactions found for this period.</p>
+          ) : (
+            <div className="rounded-lg border overflow-x-auto bg-card">
+              <table className="w-full text-xs sm:text-[13px] min-w-[960px]">
+                <thead className="bg-muted/50">
+                  <tr>
+                    <th className="text-left px-2 py-2.5 font-medium whitespace-nowrap">Date</th>
+                    <th className="text-left px-2 py-2.5 font-medium whitespace-nowrap">Particulars</th>
+                    <th className="text-left px-2 py-2.5 font-medium whitespace-nowrap">Customer / Village</th>
+                    <th className="text-left px-2 py-2.5 font-medium whitespace-nowrap">Invoice / Ref</th>
+                    <th className="text-right px-2 py-2.5 font-medium whitespace-nowrap">Job Amount</th>
+                    <th className="text-right px-2 py-2.5 font-medium text-green-500 whitespace-nowrap">Svc Comm</th>
+                    <th className="text-right px-2 py-2.5 font-medium text-blue-400 whitespace-nowrap">Pipe Share</th>
+                    <th className="text-right px-2 py-2.5 font-medium text-green-600 dark:text-green-400 whitespace-nowrap">Co. Share</th>
+                    <th className="text-right px-2 py-2.5 font-medium text-orange-400 whitespace-nowrap">Owner Share</th>
+                    <th className="text-right px-2 py-2.5 font-medium text-red-500 whitespace-nowrap">Fuel Expense</th>
+                    <th className="text-right px-2 py-2.5 font-medium text-red-500 whitespace-nowrap">Other Expense</th>
+                    <th className="text-right px-2 py-2.5 font-medium whitespace-nowrap">Balance</th>
+                  </tr>
+                </thead>
+                <tbody className="tabular-nums">
+                  {/* Opening Balance (B/F) at top when Oldest First ↑ */}
+                  {fullAccounting.hasOpeningBalance && fullSortOrder === 'asc' && (
+                    <tr className="border-t bg-muted/30 text-xs">
+                      <td className="px-2 py-2.5 text-muted-foreground whitespace-nowrap">{from ? formatDate(from) : '—'}</td>
+                      <td className="px-2 py-2.5 font-semibold text-muted-foreground" colSpan={10}>
+                        Opening Balance (B/F from prior period)
+                      </td>
+                      <td className={`px-2 py-2.5 text-right font-bold whitespace-nowrap ${fullAccounting.openingBalance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
+                        {formatCurrency(fullAccounting.openingBalance)}
+                      </td>
+                    </tr>
+                  )}
+
+                  {fullAccounting.rows.map(row => (
+                    <tr key={row.id} className="border-t hover:bg-muted/30 transition-colors">
+                      <td className="px-2 py-2.5 text-muted-foreground whitespace-nowrap">{formatDate(row.date)}</td>
+                      <td className="px-2 py-2.5">
+                        <div className={`font-medium leading-tight ${
+                          row.sourceType === 'job'
+                            ? 'text-foreground'
+                            : row.sourceType === 'fuel'
+                              ? 'text-orange-600 dark:text-orange-400'
+                              : 'text-red-600 dark:text-red-400'
+                        }`}>
+                          {row.particulars}
+                        </div>
+                        {row.particularsSub && (
+                          <div className="text-[11px] text-muted-foreground mt-0.5 leading-snug">{row.particularsSub}</div>
+                        )}
+                      </td>
+                      <td className="px-2 py-2.5">
+                        <div className="font-medium leading-tight">{row.party}</div>
+                        {row.partySub && <div className="text-[11px] text-muted-foreground leading-snug">{row.partySub}</div>}
+                      </td>
+                      <td className="px-2 py-2.5 whitespace-nowrap">
+                        {row.reference !== '—' ? (
+                          <Badge variant="outline" className="text-[11px] px-1.5 py-0 font-mono">{row.reference}</Badge>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
+                      </td>
+                      <td className="px-2 py-2.5 text-right font-semibold whitespace-nowrap">
+                        {row.jobAmount != null ? formatCurrency(row.jobAmount) : <span className="text-muted-foreground font-normal">—</span>}
+                      </td>
+                      <td className="px-2 py-2.5 text-right text-green-500 whitespace-nowrap">
+                        {row.svcComm != null ? formatCurrency(row.svcComm) : <span className="text-muted-foreground">—</span>}
+                      </td>
+                      <td className="px-2 py-2.5 text-right text-blue-400 whitespace-nowrap">
+                        {row.pipeShare != null ? formatCurrency(row.pipeShare) : <span className="text-muted-foreground">—</span>}
+                      </td>
+                      <td className="px-2 py-2.5 text-right font-bold text-green-600 dark:text-green-400 whitespace-nowrap">
+                        {row.coShare != null ? formatCurrency(row.coShare) : <span className="text-muted-foreground font-normal">—</span>}
+                      </td>
+                      <td className="px-2 py-2.5 text-right font-bold text-orange-400 whitespace-nowrap">
+                        {row.ownerShare != null ? formatCurrency(row.ownerShare) : <span className="text-muted-foreground font-normal">—</span>}
+                      </td>
+                      <td className="px-2 py-2.5 text-right font-semibold text-red-500 whitespace-nowrap">
+                        {row.fuelExpense != null ? formatCurrency(row.fuelExpense) : <span className="text-muted-foreground font-normal">—</span>}
+                      </td>
+                      <td className="px-2 py-2.5 text-right font-semibold text-red-500 whitespace-nowrap">
+                        {row.otherExpense != null ? formatCurrency(row.otherExpense) : <span className="text-muted-foreground font-normal">—</span>}
+                      </td>
+                      <td className={`px-2 py-2.5 text-right font-bold whitespace-nowrap ${row.balance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
+                        {formatCurrency(row.balance)}
+                      </td>
+                    </tr>
+                  ))}
+
+                  {/* Opening Balance (B/F) below oldest row when Newest First ↓ */}
+                  {fullAccounting.hasOpeningBalance && fullSortOrder === 'desc' && (
+                    <tr className="border-t bg-muted/30 text-xs">
+                      <td className="px-2 py-2.5 text-muted-foreground whitespace-nowrap">{from ? formatDate(from) : '—'}</td>
+                      <td className="px-2 py-2.5 font-semibold text-muted-foreground" colSpan={10}>
+                        Opening Balance (B/F from prior period)
+                      </td>
+                      <td className={`px-2 py-2.5 text-right font-bold whitespace-nowrap ${fullAccounting.openingBalance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
+                        {formatCurrency(fullAccounting.openingBalance)}
+                      </td>
+                    </tr>
+                  )}
+
+                  {/* Total Row (ALWAYS pinned at bottom regardless of sort order) */}
+                  <tr className="border-t bg-muted/60 font-bold text-xs sm:text-[13px]">
+                    <td colSpan={4} className="px-2 py-2.5 text-right">Total</td>
+                    <td className="px-2 py-2.5 text-right whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalJobRevenue)}</td>
+                    <td className="px-2 py-2.5 text-right text-green-500 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalServiceComm)}</td>
+                    <td className="px-2 py-2.5 text-right text-blue-400 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalPipeShare)}</td>
+                    <td className="px-2 py-2.5 text-right text-green-600 dark:text-green-400 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalCompanyShare)}</td>
+                    <td className="px-2 py-2.5 text-right text-orange-400 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalOwnerShare)}</td>
+                    <td className="px-2 py-2.5 text-right text-red-500 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalFuel)}</td>
+                    <td className="px-2 py-2.5 text-right text-red-500 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalOtherExpenses)}</td>
+                    <td className={`px-2 py-2.5 text-right whitespace-nowrap ${fullAccounting.closingBalance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
+                      {formatCurrency(fullAccounting.closingBalance)}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           )}
         </TabsContent>
 

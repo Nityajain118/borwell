@@ -31,13 +31,13 @@ import { t } from '@/lib/i18n'
 import { formatLitresRate, formatFuelModeLabel, invalidateFuelRelated } from '@/components/FuelQuickFields'
 
 // ─── Summary card ──────────────────────────────────────────
-function SCard({ label, value, icon: Icon, color = 'text-foreground', bg = 'bg-muted/40', note }) {
+function SCard({ label, value, icon: Icon, iconColor = '', color = 'text-foreground', bg = 'bg-muted/40', note }) {
   return (
     <div className={`rounded-xl border p-4 ${bg} space-y-1`}>
       <div className="flex items-center gap-2 text-xs text-muted-foreground font-medium uppercase tracking-wide">
-        <Icon className="h-3.5 w-3.5" />{label}
+        <Icon className={`h-3.5 w-3.5 shrink-0 ${iconColor}`} />{label}
       </div>
-      <p className={`text-xl font-bold ${color}`}>{formatCurrency(value)}</p>
+      <p className={`text-xl font-bold tabular-nums ${color}`}>{formatCurrency(value)}</p>
       {note && <p className="text-xs text-muted-foreground">{note}</p>}
     </div>
   )
@@ -48,7 +48,7 @@ function TransactionEntryDialog({ supplier, open, onClose, onSaveCredit, onSaveD
   const today = todayLocalISO()
   const [step, setStep] = useState('choose') // 'choose' | 'debit' | 'credit'
   const [creditForm, setCreditForm] = useState({ payment_date: today, amount: '', payment_mode: 'cash', notes: '' })
-  const [debitForm, setDebitForm]   = useState({ entry_date: today, amount: '', description: '', vehicle_name: '', notes: '' })
+  const [debitForm, setDebitForm] = useState({ entry_date: today, amount: '', description: '', vehicle_name: '', notes: '' })
 
   function resetAndClose() {
     setStep('choose')
@@ -89,28 +89,28 @@ function TransactionEntryDialog({ supplier, open, onClose, onSaveCredit, onSaveD
               {/* Debit option */}
               <button
                 onClick={() => setStep('debit')}
-                className="flex flex-col items-center gap-2 rounded-xl border-2 border-red-200 bg-red-50 p-4 text-center hover:border-red-400 hover:bg-red-100 transition-colors"
+                className="flex flex-col items-center gap-2 rounded-xl border-2 border-red-200 bg-red-50 dark:border-red-900/60 dark:bg-red-950/30 p-4 text-center hover:border-red-400 hover:bg-red-100 dark:hover:border-red-600 dark:hover:bg-red-950/50 transition-colors"
               >
-                <div className="rounded-full bg-red-100 p-2">
-                  <ArrowUpRight className="h-5 w-5 text-red-600" />
+                <div className="rounded-full bg-red-100 dark:bg-red-900/50 p-2">
+                  <ArrowUpRight className="h-5 w-5 text-red-600 dark:text-red-400" />
                 </div>
                 <div>
-                  <p className="font-semibold text-red-700 text-sm">Debit Entry</p>
-                  <p className="text-[11px] text-red-500 mt-0.5">Dr</p>
+                  <p className="font-semibold text-red-700 dark:text-red-300 text-sm">Debit Entry</p>
+                  <p className="text-[11px] text-red-500 dark:text-red-400 mt-0.5">Dr</p>
                 </div>
                 <p className="text-[11px] text-muted-foreground leading-tight">Fuel purchase / amount owed to supplier</p>
               </button>
               {/* Credit option */}
               <button
                 onClick={() => setStep('credit')}
-                className="flex flex-col items-center gap-2 rounded-xl border-2 border-green-200 bg-green-50 p-4 text-center hover:border-green-400 hover:bg-green-100 transition-colors"
+                className="flex flex-col items-center gap-2 rounded-xl border-2 border-green-200 bg-green-50 dark:border-green-900/60 dark:bg-green-950/30 p-4 text-center hover:border-green-400 hover:bg-green-100 dark:hover:border-green-600 dark:hover:bg-green-950/50 transition-colors"
               >
-                <div className="rounded-full bg-green-100 p-2">
-                  <ArrowDownLeft className="h-5 w-5 text-green-600" />
+                <div className="rounded-full bg-green-100 dark:bg-green-900/50 p-2">
+                  <ArrowDownLeft className="h-5 w-5 text-green-600 dark:text-green-400" />
                 </div>
                 <div>
-                  <p className="font-semibold text-green-700 text-sm">Credit Entry</p>
-                  <p className="text-[11px] text-green-500 mt-0.5">Cr</p>
+                  <p className="font-semibold text-green-700 dark:text-green-300 text-sm">Credit Entry</p>
+                  <p className="text-[11px] text-green-500 dark:text-green-400 mt-0.5">Cr</p>
                 </div>
                 <p className="text-[11px] text-muted-foreground leading-tight">Payment made to supplier</p>
               </button>
@@ -258,7 +258,7 @@ const PrintableStatement = React.forwardRef(function PrintableStatement(
                 {e.litres > 0 && <span style={{ color: '#666' }}> ({e.litres}L{e.rate > 0 ? ` @ ₹${e.rate}/L` : ''})</span>}
               </td>
               <td style={{ border: '1px solid #ddd', padding: '5px 8px' }}>{e.vehicle || (e.payment_mode ? `Via ${e.payment_mode}` : '—')}</td>
-              <td style={{ border: '1px solid #ddd', padding: '5px 8px', textAlign: 'right' }}>{e.debit  > 0 ? formatCurrency(e.debit)  : '—'}</td>
+              <td style={{ border: '1px solid #ddd', padding: '5px 8px', textAlign: 'right' }}>{e.debit > 0 ? formatCurrency(e.debit) : '—'}</td>
               <td style={{ border: '1px solid #ddd', padding: '5px 8px', textAlign: 'right' }}>{e.credit > 0 ? formatCurrency(e.credit) : '—'}</td>
               <td style={{ border: '1px solid #ddd', padding: '5px 8px', textAlign: 'right', fontWeight: 600, color: e.running_balance > 0 ? '#c00' : e.running_balance < 0 ? '#060' : '#333' }}>
                 {formatCurrency(Math.abs(e.running_balance))} {e.running_balance > 0 ? 'Dr' : e.running_balance < 0 ? 'Cr' : ''}
@@ -321,7 +321,7 @@ function LedgerRow({ entry }) {
         <div className="flex items-start gap-2">
           <div className={`mt-0.5 rounded-full p-1 shrink-0 ${entry.type === 'debit' ? 'bg-red-100' : 'bg-green-100'}`}>
             {entry.type === 'debit'
-              ? <ArrowUpRight  className="h-3 w-3 text-red-600" />
+              ? <ArrowUpRight className="h-3 w-3 text-red-600" />
               : <ArrowDownLeft className="h-3 w-3 text-green-600" />}
           </div>
           <div>
@@ -340,7 +340,7 @@ function LedgerRow({ entry }) {
       </td>
       <td className="px-4 py-3 text-sm text-muted-foreground">{entry.vehicle || '—'}</td>
       <td className="px-4 py-3 text-right font-semibold text-red-600">
-        {entry.debit  > 0 ? formatCurrency(entry.debit)  : <span className="text-muted-foreground/40">—</span>}
+        {entry.debit > 0 ? formatCurrency(entry.debit) : <span className="text-muted-foreground/40">—</span>}
       </td>
       <td className="px-4 py-3 text-right font-semibold text-green-600">
         {entry.credit > 0 ? formatCurrency(entry.credit) : <span className="text-muted-foreground/40">—</span>}
@@ -363,33 +363,33 @@ function LedgerRow({ entry }) {
 export default function SupplierDetailPage() {
   const { lang } = useLang()
   const { supplierId } = useParams()
-  const navigate       = useNavigate()
-  const qc             = useQueryClient()
-  const { user }       = useAuth()
-  const printRef       = useRef(null)
+  const navigate = useNavigate()
+  const qc = useQueryClient()
+  const { user } = useAuth()
+  const printRef = useRef(null)
 
   // Feature 1: dialog state
-  const [showEntry, setShowEntry]     = useState(false)
+  const [showEntry, setShowEntry] = useState(false)
   // Feature 2: active/all toggle
-  const [ledgerMode, setLedgerMode]   = useState('active') // 'active' | 'all'
+  const [ledgerMode, setLedgerMode] = useState('active') // 'active' | 'all'
   // Feature 3: preview / full ledger
   const [showFullLedger, setShowFullLedger] = useState(false)
   // Filter state (only used in full ledger view)
-  const [fromDate, setFromDate]       = useState('')
-  const [toDate, setToDate]           = useState('')
-  const [typeFilter, setTypeFilter]   = useState('all')
-  const [search, setSearch]           = useState('')
+  const [fromDate, setFromDate] = useState('')
+  const [toDate, setToDate] = useState('')
+  const [typeFilter, setTypeFilter] = useState('all')
+  const [search, setSearch] = useState('')
   const [showFilters, setShowFilters] = useState(false)
 
   const { data: supplier, isLoading: supLoading } = useQuery({
     queryKey: ['supplier', supplierId],
-    queryFn:  () => fuelApi.getSupplierById(supplierId).then(r => r.data),
+    queryFn: () => fuelApi.getSupplierById(supplierId).then(r => r.data),
   })
 
   const { data: ledgerRaw, isLoading: ledgerLoading } = useQuery({
     queryKey: ['supplier-ledger', supplierId],
-    queryFn:  () => fuelApi.getSupplierLedgerData(supplierId).then(r => r.data),
-    enabled:  !!supplierId,
+    queryFn: () => fuelApi.getSupplierLedgerData(supplierId).then(r => r.data),
+    enabled: !!supplierId,
   })
 
   // Build full ledger (all time, unfiltered) for Feature 2 & 3
@@ -428,7 +428,7 @@ export default function SupplierDetailPage() {
   // ── Mutations ──
   const recordCredit = useMutation({
     mutationFn: (data) => fuelApi.createSupplierPayment({ ...data, created_by: user?.id }),
-    onSuccess:  () => {
+    onSuccess: () => {
       invalidateFuelRelated(qc)
       toast.success('Payment (Credit) recorded successfully')
       setShowEntry(false)
@@ -438,13 +438,13 @@ export default function SupplierDetailPage() {
 
   const recordDebit = useMutation({
     mutationFn: (data) => fuelApi.createEntry({
-      supplier_id:     data.supplier_id,
-      vehicle_id:      null,
-      entry_date:      data.entry_date,
-      total_amount:    data.amount,
+      supplier_id: data.supplier_id,
+      vehicle_id: null,
+      entry_date: data.entry_date,
+      total_amount: data.amount,
       quantity_litres: 0,
-      rate_per_litre:  0,
-      payment_type:    'credit',
+      rate_per_litre: 0,
+      payment_type: 'credit',
       notes: [data.description, data.vehicle_name ? `Vehicle: ${data.vehicle_name}` : '', data.notes].filter(Boolean).join(' | '),
     }),
     onSuccess: () => {
@@ -475,9 +475,9 @@ export default function SupplierDetailPage() {
   if (supLoading || ledgerLoading) return <LoadingSpinner />
   if (!supplier) return <div className="text-center py-16 text-muted-foreground">Supplier not found</div>
 
-  const fuelEntries = ledgerRaw?.entries  || []
-  const payments    = ledgerRaw?.payments || []
-  const isMutating  = recordCredit.isPending || recordDebit.isPending
+  const fuelEntries = ledgerRaw?.entries || []
+  const payments = ledgerRaw?.payments || []
+  const isMutating = recordCredit.isPending || recordDebit.isPending
 
   return (
     <div className="space-y-6">
@@ -518,8 +518,8 @@ export default function SupplierDetailPage() {
               {summary.netPayable > 0
                 ? <Badge className="bg-red-100 text-red-700 border-red-200">Outstanding</Badge>
                 : summary.advanceBalance > 0
-                ? <Badge className="bg-blue-100 text-blue-700 border-blue-200">Advance Paid</Badge>
-                : <Badge className="bg-green-100 text-green-700 border-green-200">Settled</Badge>}
+                  ? <Badge className="bg-blue-100 text-blue-700 border-blue-200">Advance Paid</Badge>
+                  : <Badge className="bg-green-100 text-green-700 border-green-200">Settled</Badge>}
             </div>
           </div>
         </CardContent>
@@ -527,22 +527,30 @@ export default function SupplierDetailPage() {
 
       {/* Summary Cards */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
-        <SCard label="Opening Bal."  value={Math.abs(summary.openingBalance)} icon={Wallet}
+        <SCard label="Opening Bal." value={Math.abs(summary.openingBalance)} icon={Wallet}
           note={summary.openingBalance === 0 ? 'Nil' : summary.openingBalance > 0 ? 'B/F Due' : 'B/F Advance'} />
-        <SCard label="Total Debit"   value={summary.totalDebit}  icon={TrendingUp}
-          color="text-red-600"   bg="bg-red-50/60 border-red-100"   note="Total purchased" />
-        <SCard label="Total Credit"  value={summary.totalCredit} icon={TrendingDown}
-          color="text-green-600" bg="bg-green-50/60 border-green-100" note="Total paid" />
-        <SCard label="Closing Bal."  value={Math.abs(summary.closingBalance)} icon={IndianRupee}
-          color={summary.closingBalance > 0 ? 'text-red-600' : summary.closingBalance < 0 ? 'text-green-600' : ''}
+        <SCard label="Total Debit" value={summary.totalDebit} icon={TrendingUp}
+          iconColor="text-red-500 dark:text-red-400"
+          color="text-red-600 dark:text-red-400"
+          bg="bg-red-50/70 border-red-200 dark:bg-red-950/35 dark:border-red-900/60"
+          note="Total purchased" />
+        <SCard label="Total Credit" value={summary.totalCredit} icon={TrendingDown}
+          iconColor="text-green-600 dark:text-green-400"
+          color="text-green-600 dark:text-green-400"
+          bg="bg-green-50/70 border-green-200 dark:bg-green-950/35 dark:border-green-900/60"
+          note="Total paid" />
+        <SCard label="Closing Bal." value={Math.abs(summary.closingBalance)} icon={IndianRupee}
+          color={summary.closingBalance > 0 ? 'text-red-600 dark:text-red-400' : summary.closingBalance < 0 ? 'text-green-600 dark:text-green-400' : ''}
           note={summary.closingBalance > 0 ? 'Outstanding' : summary.closingBalance < 0 ? 'Advance' : 'Settled'} />
-        <SCard label="Net Payable"   value={summary.netPayable}    icon={AlertCircle}
-          color={summary.netPayable > 0 ? 'text-red-600' : 'text-muted-foreground'}
-          bg={summary.netPayable > 0 ? 'bg-red-50 border-red-200' : 'bg-muted/40'}
+        <SCard label="Net Payable" value={summary.netPayable} icon={AlertCircle}
+          iconColor={summary.netPayable > 0 ? 'text-red-500 dark:text-red-400' : ''}
+          color={summary.netPayable > 0 ? 'text-red-600 dark:text-red-400' : 'text-muted-foreground'}
+          bg={summary.netPayable > 0 ? 'bg-red-50 border-red-200 dark:bg-red-950/40 dark:border-red-900/60' : 'bg-muted/40'}
           note={summary.netPayable > 0 ? 'Pay to supplier' : 'Nil'} />
-        <SCard label="Advance"       value={summary.advanceBalance} icon={CheckCircle2}
-          color={summary.advanceBalance > 0 ? 'text-blue-600' : 'text-muted-foreground'}
-          bg={summary.advanceBalance > 0 ? 'bg-blue-50 border-blue-200' : 'bg-muted/40'}
+        <SCard label="Advance" value={summary.advanceBalance} icon={CheckCircle2}
+          iconColor={summary.advanceBalance > 0 ? 'text-blue-500 dark:text-blue-400' : ''}
+          color={summary.advanceBalance > 0 ? 'text-blue-600 dark:text-blue-400' : 'text-muted-foreground'}
+          bg={summary.advanceBalance > 0 ? 'bg-blue-50 border-blue-200 dark:bg-blue-950/40 dark:border-blue-900/60' : 'bg-muted/40'}
           note={summary.advanceBalance > 0 ? 'Advance with supplier' : 'Nil'} />
       </div>
 
@@ -575,10 +583,10 @@ export default function SupplierDetailPage() {
       {/* Tabs */}
       <Tabs defaultValue="ledger">
         <TabsList className="w-full sm:w-auto flex flex-wrap h-auto gap-1 p-1">
-          <TabsTrigger value="ledger"   className="flex-1 sm:flex-none gap-1">
+          <TabsTrigger value="ledger" className="flex-1 sm:flex-none gap-1">
             <BookOpen className="h-4 w-4" />Ledger
           </TabsTrigger>
-          <TabsTrigger value="entries"  className="flex-1 sm:flex-none gap-1">
+          <TabsTrigger value="entries" className="flex-1 sm:flex-none gap-1">
             <Fuel className="h-4 w-4" />Fuel Entries ({fuelEntries.length})
           </TabsTrigger>
           <TabsTrigger value="payments" className="flex-1 sm:flex-none gap-1">
@@ -636,7 +644,7 @@ export default function SupplierDetailPage() {
                           </div>
                         </div>
                         <div className="text-right shrink-0">
-                          {entry.debit  > 0 && <p className="font-bold text-red-600 text-sm">{formatCurrency(entry.debit)} Dr</p>}
+                          {entry.debit > 0 && <p className="font-bold text-red-600 text-sm">{formatCurrency(entry.debit)} Dr</p>}
                           {entry.credit > 0 && <p className="font-bold text-green-600 text-sm">{formatCurrency(entry.credit)} Cr</p>}
                         </div>
                       </div>
@@ -666,21 +674,19 @@ export default function SupplierDetailPage() {
                 <div className="flex items-center gap-1 bg-muted rounded-full p-1">
                   <button
                     onClick={() => setLedgerMode('active')}
-                    className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-colors ${
-                      ledgerMode === 'active'
-                        ? 'bg-background text-foreground shadow-sm'
-                        : 'text-muted-foreground hover:text-foreground'
-                    }`}
+                    className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-colors ${ledgerMode === 'active'
+                      ? 'bg-background text-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground'
+                      }`}
                   >
                     Active Ledger
                   </button>
                   <button
                     onClick={() => setLedgerMode('all')}
-                    className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-colors ${
-                      ledgerMode === 'all'
-                        ? 'bg-background text-foreground shadow-sm'
-                        : 'text-muted-foreground hover:text-foreground'
-                    }`}
+                    className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-colors ${ledgerMode === 'all'
+                      ? 'bg-background text-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground'
+                      }`}
                   >
                     All Entries
                   </button>
@@ -707,9 +713,9 @@ export default function SupplierDetailPage() {
                       <button key={t} onClick={() => setTypeFilter(t)}
                         className={`px-3 py-1.5 rounded-full text-xs font-semibold capitalize transition-colors border
                           ${typeFilter === t
-                            ? t === 'debit'  ? 'bg-red-100 text-red-700 border-red-200'
-                            : t === 'credit' ? 'bg-green-100 text-green-700 border-green-200'
-                            :                  'bg-primary text-primary-foreground border-primary'
+                            ? t === 'debit' ? 'bg-red-100 text-red-700 border-red-200'
+                              : t === 'credit' ? 'bg-green-100 text-green-700 border-green-200'
+                                : 'bg-primary text-primary-foreground border-primary'
                             : 'bg-muted text-muted-foreground border-transparent hover:bg-muted/80'}`}>
                         {t === 'all' ? 'All' : t === 'debit' ? 'Purchases (Dr)' : 'Payments (Cr)'}
                       </button>
@@ -829,7 +835,7 @@ export default function SupplierDetailPage() {
                               </div>
                             </div>
                             <div className="text-right shrink-0">
-                              {entry.debit  > 0 && <p className="font-bold text-red-600 text-sm">{formatCurrency(entry.debit)} Dr</p>}
+                              {entry.debit > 0 && <p className="font-bold text-red-600 text-sm">{formatCurrency(entry.debit)} Dr</p>}
                               {entry.credit > 0 && <p className="font-bold text-green-600 text-sm">{formatCurrency(entry.credit)} Cr</p>}
                             </div>
                           </div>

@@ -146,19 +146,31 @@ CREATE TABLE IF NOT EXISTS pipe_types (
   name             TEXT NOT NULL,
   size             TEXT,
   length_per_piece NUMERIC(6,2),
-  unit             TEXT DEFAULT 'piece',
+  unit             TEXT DEFAULT 'FM',
   specifications   TEXT,
+  sort_order       INTEGER DEFAULT 100,
+  is_predefined    BOOLEAN NOT NULL DEFAULT FALSE,
   is_active        BOOLEAN DEFAULT TRUE,
   created_at       TIMESTAMPTZ DEFAULT NOW()
 );
 
 -- ============================================================
--- PIPE STOCK — MASTER (central warehouse)
+-- PIPE STOCK — MASTER (central warehouse / consolidated sum)
 -- ============================================================
 CREATE TABLE IF NOT EXISTS pipe_stock_master (
   id            UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   pipe_type_id  UUID NOT NULL REFERENCES pipe_types(id) UNIQUE,
-  total_qty     INTEGER NOT NULL DEFAULT 0 CHECK (total_qty >= 0),
+  total_qty     NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (total_qty >= 0),
+  updated_at    TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- ============================================================
+-- PIPE STOCK — GODOWN (physical warehouse)
+-- ============================================================
+CREATE TABLE IF NOT EXISTS pipe_stock_godown (
+  id            UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  pipe_type_id  UUID NOT NULL REFERENCES pipe_types(id) UNIQUE,
+  current_qty   NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (current_qty >= 0),
   updated_at    TIMESTAMPTZ DEFAULT NOW()
 );
 
@@ -169,7 +181,7 @@ CREATE TABLE IF NOT EXISTS pipe_stock_vehicle (
   id            UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   vehicle_id    UUID NOT NULL REFERENCES vehicles(id),
   pipe_type_id  UUID NOT NULL REFERENCES pipe_types(id),
-  current_qty   INTEGER NOT NULL DEFAULT 0 CHECK (current_qty >= 0),
+  current_qty   NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (current_qty >= 0),
   updated_at    TIMESTAMPTZ DEFAULT NOW(),
   UNIQUE(vehicle_id, pipe_type_id)
 );
@@ -243,14 +255,19 @@ CREATE TABLE IF NOT EXISTS pipe_transactions (
   id                 UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   pipe_type_id       UUID NOT NULL REFERENCES pipe_types(id),
   txn_type           TEXT NOT NULL CHECK (txn_type IN (
+                       'stock_added','stock_reduced',
                        'purchase','issue_to_job','return_from_job',
                        'transfer_out','transfer_in','damaged','adjustment'
                      )),
-  quantity           INTEGER NOT NULL,
+  quantity           NUMERIC(12,2) NOT NULL,
+  unit               TEXT NOT NULL DEFAULT 'FM',
+  txn_date           DATE DEFAULT CURRENT_DATE,
   source_vehicle_id  UUID REFERENCES vehicles(id),
   dest_vehicle_id    UUID REFERENCES vehicles(id),
   job_id             UUID REFERENCES borewell_jobs(id),
   reference_note     TEXT,
+  txn_ref            TEXT,
+  client_request_id  UUID,
   created_by         UUID REFERENCES user_profiles(id),
   created_at         TIMESTAMPTZ DEFAULT NOW()
 );

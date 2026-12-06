@@ -7,7 +7,7 @@ import { expensesApi } from '@/lib/api'
 import {
   downloadBackupJSON, exportModuleCSV, validateBackup,
   restoreFromBackup, getLastBackupTime, getLastRestoreTime,
-  buildBackupObject, CSV_MODULES,
+  fetchLiveRecordCounts, CSV_MODULES,
 } from '@/lib/backupRestore'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -18,10 +18,10 @@ import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   Plus, User, Settings, Shield, Smartphone, PanelLeft,
-  Download, Upload, FileJson, FileSpreadsheet, Clock,
+  Download, Upload, FileSpreadsheet, Clock,
   CheckCircle2, AlertTriangle, RefreshCw, Database,
   HardDrive, Info, ChevronDown, ChevronUp, Languages,
-  Eye, EyeOff, Lock, Sun, Moon, BarChart3, Percent, TrendingUp,
+  Eye, EyeOff, Lock, Sun, Moon,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { toast } from 'sonner'
@@ -40,470 +40,46 @@ function fmtDateTime(iso) {
   } catch { return iso }
 }
 
-// ─── Backup & Restore Tab ────────────────────────────────────────────────────
-function BackupRestoreTab() {
-  const fileRef = useRef(null)
-
-  // Backup state
-  const [backing,    setBacking]    = useState(false)
-  const [lastBackup, setLastBackup] = useState(getLastBackupTime)
-
-  // CSV export state
-  const [csvModule,     setCsvModule]     = useState('customers')
-  const [exportingCSV,  setExportingCSV]  = useState(false)
-
-  // Restore state
-  const [uploadedFile,   setUploadedFile]   = useState(null)
-  const [uploadedBackup, setUploadedBackup] = useState(null)   // parsed object
-  const [validation,     setValidation]     = useState(null)   // { valid, errors, warnings, meta }
-  const [restoreDialog,  setRestoreDialog]  = useState(false)
-  const [restoring,      setRestoring]      = useState(false)
-  const [restoreResult,  setRestoreResult]  = useState(null)   // { success, restoredCounts, error }
-  const [showDetails,    setShowDetails]    = useState(false)
-
-  // ── Full JSON Backup ────────────────────────────────────────────────────
-  function handleFullBackup() {
-    setBacking(true)
-    try {
-      const filename = downloadBackupJSON()
-      const now = new Date().toISOString()
-      setLastBackup(now)
-      toast.success(`Backup downloaded: ${filename}`)
-    } catch (e) {
-      toast.error('Backup failed: ' + e.message)
-    } finally {
-      setBacking(false)
-    }
-  }
-
-  // ── CSV Export ──────────────────────────────────────────────────────────
-  function handleCSVExport() {
-    setExportingCSV(true)
-    try {
-      const count = exportModuleCSV(csvModule)
-      toast.success(`Exported ${count} records to CSV`)
-    } catch (e) {
-      toast.error('CSV export failed: ' + e.message)
-    } finally {
-      setExportingCSV(false)
-    }
-  }
-
-  // ── File Upload & Validation ────────────────────────────────────────────
-  const handleFileChange = useCallback((e) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-    if (!file.name.endsWith('.json')) {
-      toast.error('Please upload a .json backup file')
-      return
-    }
-    setUploadedFile(file)
-    setValidation(null)
-    setRestoreResult(null)
-
-    const reader = new FileReader()
-    reader.onload = (evt) => {
-      try {
-        const obj = JSON.parse(evt.target.result)
-        const val = validateBackup(obj)
-        setUploadedBackup(obj)
-        setValidation(val)
-        if (val.valid) {
-          toast.success('Backup file validated successfully')
-        } else {
-          toast.error('Invalid backup file — see errors below')
-        }
-      } catch {
-        setValidation({ valid: false, errors: ['File is not valid JSON.'], warnings: [], meta: null })
-        setUploadedBackup(null)
-        toast.error('Could not parse file as JSON')
-      }
-    }
-    reader.readAsText(file, 'utf-8')
-    // Reset input so the same file can be re-selected
-    e.target.value = ''
-  }, [])
-
-  // ── Restore ─────────────────────────────────────────────────────────────
-  function handleRestoreConfirm() {
-    if (!uploadedBackup) return
-    setRestoring(true)
-    setRestoreDialog(false)
-    try {
-      const result = restoreFromBackup(uploadedBackup)
-      setRestoreResult(result)
-      if (result.success) {
-        toast.success('Data restored successfully! Please refresh the page to see updated data.')
-      } else {
-        toast.error('Restore failed — data was rolled back. No data was lost.')
-      }
-    } catch (e) {
-      setRestoreResult({ success: false, error: e.message, restoredCounts: null })
-      toast.error('Restore failed: ' + e.message)
-    } finally {
-      setRestoring(false)
-    }
-  }
-
-  // ── Current data summary ─────────────────────────────────────────────────
-  const currentCounts = (() => {
-    try {
-      return buildBackupObject()._meta.record_counts
-    } catch { return {} }
-  })()
-
-  const csvModuleList = Object.entries(CSV_MODULES).map(([key, mod]) => ({ key, label: mod.label }))
-
-  return (
-    <div className="space-y-6 max-w-3xl">
-
-      {/* ── Info Banner ──────────────────────────────────────────────── */}
-      <div className="flex items-start gap-3 p-4 rounded-lg bg-blue-50 border border-blue-100">
-        <Info className="h-5 w-5 text-blue-500 shrink-0 mt-0.5" />
-        <div>
-          <p className="text-sm font-medium text-blue-800">About Backup & Restore</p>
-          <p className="text-xs text-blue-600 mt-0.5">
-            Full JSON Backup exports all application data in a single file for complete restoration.
-            CSV Export is for viewing data in Excel or Sheets.
-            Restoring a backup replaces all current data — always backup first.
-          </p>
-        </div>
-      </div>
-
-      {/* ── 1. Full System Backup ─────────────────────────────────────── */}
-      <Card>
-        <CardHeader className="pb-3">
-          <div className="flex items-center gap-2">
-            <div className="flex items-center justify-center w-9 h-9 rounded-lg bg-primary/10">
-              <HardDrive className="h-5 w-5 text-primary" />
-            </div>
-            <div>
-              <CardTitle className="text-base">Full System Backup</CardTitle>
-              <CardDescription>Download all application data as a single JSON file</CardDescription>
-            </div>
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          {/* Current data summary */}
-          <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
-            {Object.entries(currentCounts).map(([key, count]) => (
-              <div key={key} className="p-2 rounded-md bg-muted/40 text-center">
-                <p className="text-lg font-bold text-foreground">{count}</p>
-                <p className="text-xs text-muted-foreground capitalize leading-tight">
-                  {key.replace(/_/g, ' ')}
-                </p>
-              </div>
-            ))}
-          </div>
-
-          {/* Last backup info */}
-          <div className="flex items-center gap-2 text-sm text-muted-foreground">
-            <Clock className="h-4 w-4" />
-            <span>Last backup: <span className="font-medium text-foreground">{fmtDateTime(lastBackup)}</span></span>
-          </div>
-
-          <div className="flex items-center gap-3 pt-1">
-            <Button onClick={handleFullBackup} disabled={backing} className="gap-2">
-              <Download className="h-4 w-4" />
-              {backing ? 'Preparing...' : 'Download JSON Backup'}
-            </Button>
-            <span className="text-xs text-muted-foreground flex items-center gap-1">
-              <FileJson className="h-3.5 w-3.5" /> .json · All {Object.values(currentCounts).reduce((a,b)=>a+b,0)} records
-            </span>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* ── 2. CSV Export ─────────────────────────────────────────────── */}
-      <Card>
-        <CardHeader className="pb-3">
-          <div className="flex items-center gap-2">
-            <div className="flex items-center justify-center w-9 h-9 rounded-lg bg-green-500/10">
-              <FileSpreadsheet className="h-5 w-5 text-green-600" />
-            </div>
-            <div>
-              <CardTitle className="text-base">Export Data (CSV)</CardTitle>
-              <CardDescription>Export individual modules to Excel / Google Sheets</CardDescription>
-            </div>
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-            {csvModuleList.map(({ key, label }) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setCsvModule(key)}
-                className={cn(
-                  'p-2.5 rounded-lg border-2 text-left text-sm font-medium transition-colors',
-                  csvModule === key
-                    ? 'border-green-500 bg-green-50 text-green-700'
-                    : 'border-border hover:bg-muted/50 text-foreground'
-                )}
-              >
-                {csvModule === key && <CheckCircle2 className="h-3.5 w-3.5 inline mr-1 text-green-600" />}
-                {label}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex items-center gap-3 pt-1">
-            <Button
-              variant="outline"
-              onClick={handleCSVExport}
-              disabled={exportingCSV}
-              className="gap-2 border-green-500 text-green-700 hover:bg-green-50"
-            >
-              <Download className="h-4 w-4" />
-              {exportingCSV ? 'Exporting...' : `Export ${CSV_MODULES[csvModule]?.label} CSV`}
-            </Button>
-            <span className="text-xs text-muted-foreground">Excel & Sheets compatible · UTF-8</span>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* ── 3. Restore Backup ─────────────────────────────────────────── */}
-      <Card className="border-orange-200">
-        <CardHeader className="pb-3">
-          <div className="flex items-center gap-2">
-            <div className="flex items-center justify-center w-9 h-9 rounded-lg bg-orange-500/10">
-              <Upload className="h-5 w-5 text-orange-600" />
-            </div>
-            <div>
-              <CardTitle className="text-base">Restore Backup</CardTitle>
-              <CardDescription>Upload a JSON backup file to restore all application data</CardDescription>
-            </div>
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-4">
-
-          {/* Warning */}
-          <div className="flex items-start gap-2 p-3 rounded-lg bg-orange-50 border border-orange-100">
-            <AlertTriangle className="h-4 w-4 text-orange-500 shrink-0 mt-0.5" />
-            <p className="text-xs text-orange-700">
-              <strong>Warning:</strong> Restoring a backup will replace all current customers, jobs, invoices,
-              payments, vehicles, fuel, inventory, and expense records.
-              Make sure to <strong>download a backup first</strong> if you want to keep existing data.
-            </p>
-          </div>
-
-          {/* File upload */}
-          <div>
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".json,application/json"
-              onChange={handleFileChange}
-              className="hidden"
-            />
-            <Button
-              variant="outline"
-              onClick={() => fileRef.current?.click()}
-              className="gap-2"
-            >
-              <Upload className="h-4 w-4" />
-              {uploadedFile ? `📄 ${uploadedFile.name}` : 'Choose Backup File (.json)'}
-            </Button>
-          </div>
-
-          {/* Validation result */}
-          {validation && (
-            <div className={cn(
-              'rounded-lg border p-3 space-y-2',
-              validation.valid ? 'border-green-200 bg-green-50' : 'border-red-200 bg-red-50'
-            )}>
-              <div className="flex items-center gap-2">
-                {validation.valid
-                  ? <CheckCircle2 className="h-4 w-4 text-green-600" />
-                  : <AlertTriangle className="h-4 w-4 text-red-500" />}
-                <p className={cn('text-sm font-medium', validation.valid ? 'text-green-700' : 'text-red-700')}>
-                  {validation.valid ? 'Backup file is valid and ready to restore' : 'Invalid backup file'}
-                </p>
-              </div>
-
-              {validation.errors.map((e, i) => (
-                <p key={i} className="text-xs text-red-600 ml-6">✗ {e}</p>
-              ))}
-              {validation.warnings.map((w, i) => (
-                <p key={i} className="text-xs text-orange-600 ml-6">⚠ {w}</p>
-              ))}
-
-              {/* Backup metadata */}
-              {validation.meta && (
-                <div>
-                  <button
-                    type="button"
-                    onClick={() => setShowDetails(d => !d)}
-                    className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground mt-1"
-                  >
-                    {showDetails ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
-                    {showDetails ? 'Hide' : 'Show'} backup details
-                  </button>
-                  {showDetails && (
-                    <div className="mt-2 ml-6 space-y-1 text-xs text-muted-foreground">
-                      <p>Created: <span className="font-medium text-foreground">{fmtDateTime(validation.meta.created_at)}</span></p>
-                      <p>Backup version: <span className="font-medium text-foreground">{validation.meta.backup_version}</span></p>
-                      <p>Schema version: <span className="font-medium text-foreground">{validation.meta.schema_version}</span></p>
-                      {validation.meta.record_counts && (
-                        <div className="grid grid-cols-2 gap-x-4 gap-y-0.5 mt-1">
-                          {Object.entries(validation.meta.record_counts).map(([k, v]) => (
-                            <p key={k}>{k.replace(/_/g, ' ')}: <span className="font-medium text-foreground">{v}</span></p>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Restore button */}
-          {validation?.valid && (
-            <Button
-              variant="destructive"
-              onClick={() => setRestoreDialog(true)}
-              disabled={restoring}
-              className="gap-2"
-            >
-              <RefreshCw className={cn('h-4 w-4', restoring && 'animate-spin')} />
-              {restoring ? 'Restoring...' : 'Restore This Backup'}
-            </Button>
-          )}
-
-          {/* Restore result */}
-          {restoreResult && (
-            <div className={cn(
-              'rounded-lg border p-3',
-              restoreResult.success ? 'border-green-200 bg-green-50' : 'border-red-200 bg-red-50'
-            )}>
-              <div className="flex items-center gap-2">
-                {restoreResult.success
-                  ? <CheckCircle2 className="h-4 w-4 text-green-600" />
-                  : <AlertTriangle className="h-4 w-4 text-red-500" />}
-                <p className={cn('text-sm font-medium', restoreResult.success ? 'text-green-700' : 'text-red-700')}>
-                  {restoreResult.success
-                    ? '✓ Restore completed successfully. Refresh the page to see updated data.'
-                    : '✗ Restore failed — all data was rolled back safely.'}
-                </p>
-              </div>
-              {restoreResult.error && (
-                <p className="text-xs text-red-600 mt-1 ml-6">{restoreResult.error}</p>
-              )}
-              {restoreResult.success && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="mt-2 ml-6 gap-1"
-                  onClick={() => window.location.reload()}
-                >
-                  <RefreshCw className="h-3 w-3" /> Refresh Page
-                </Button>
-              )}
-            </div>
-          )}
-
-          {/* Last restore info */}
-          {getLastRestoreTime() && (
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              <Clock className="h-3.5 w-3.5" />
-              Last restore: {fmtDateTime(getLastRestoreTime())}
-            </div>
-          )}
-        </CardContent>
-      </Card>
-    </div>
-  )
-}
-
 // ─── Restore Confirmation Dialog ─────────────────────────────────────────────
 function RestoreConfirmDialog({ open, onConfirm, onCancel, meta }) {
   return (
     <Dialog open={open} onOpenChange={v => !v && onCancel()}>
       <DialogContent className="max-w-sm">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-destructive">
-            <AlertTriangle className="h-5 w-5" /> Confirm Restore
+          <DialogTitle className="flex items-center gap-2 text-orange-600 dark:text-orange-400">
+            <AlertTriangle className="h-5 w-5" /> Confirm Safe Additive Restore
           </DialogTitle>
         </DialogHeader>
         <div className="space-y-3 text-sm">
-          <p>You are about to <strong>replace all current data</strong> with the contents of this backup:</p>
+          <p>
+            This will restore missing records from the backup file into your live Supabase database
+            using non-destructive upsert (existing records with matching IDs are preserved).
+          </p>
           {meta?.created_at && (
             <div className="p-3 rounded-lg bg-muted/50 text-xs space-y-1">
               <p>Backup date: <strong>{fmtDateTime(meta.created_at)}</strong></p>
-              <p>Backup version: <strong>{meta.backup_version}</strong></p>
+              <p>Source: <strong>{meta.source || 'legacy'}</strong> (v{meta.backup_version})</p>
               {meta.record_counts && (
-                <p>Records: <strong>{Object.values(meta.record_counts).reduce((a,b)=>a+b,0)} total</strong></p>
+                <p>Records in file: <strong>{Object.values(meta.record_counts).reduce((a, b) => a + b, 0)}</strong></p>
               )}
             </div>
           )}
-          <p className="text-orange-700 font-medium">
-            ⚠ This cannot be undone. Make sure you have downloaded a backup of the current data first.
+          <p className="text-xs text-muted-foreground">
+            Tip: Always download a fresh JSON backup of your current database before restoring.
           </p>
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onCancel}>Cancel</Button>
-          <Button variant="destructive" onClick={onConfirm}>Yes, Restore Now</Button>
+          <Button onClick={onConfirm}>Restore Missing Records</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
   )
 }
 
-// ─── BackupRestoreTabWithDialog — wraps state for confirm dialog ─────────────
-function BackupRestoreTabFull() {
-  const [restoreDialog,  setRestoreDialog]  = useState(false)
-  const [pendingBackup,  setPendingBackup]  = useState(null)
-  const [restoring,      setRestoring]      = useState(false)
-  const [restoreResult,  setRestoreResult]  = useState(null)
-
-  // We pass setRestoreDialog up from child via callback pattern
-  // For simplicity, the dialog lives here and child refs a callback
-  const triggerRestore = useCallback((backupObj) => {
-    setPendingBackup(backupObj)
-    setRestoreDialog(true)
-  }, [])
-
-  function handleConfirm() {
-    if (!pendingBackup) return
-    setRestoring(true)
-    setRestoreDialog(false)
-    try {
-      const result = restoreFromBackup(pendingBackup)
-      setRestoreResult(result)
-      if (result.success) {
-        toast.success('Data restored successfully! Refresh the page to see updated data.')
-      } else {
-        toast.error('Restore failed — data was rolled back. No data was lost.')
-      }
-    } catch (e) {
-      setRestoreResult({ success: false, error: e.message, restoredCounts: null })
-      toast.error('Restore failed: ' + e.message)
-    } finally {
-      setRestoring(false)
-      setPendingBackup(null)
-    }
-  }
-
-  return (
-    <>
-      <BackupRestoreTabInner
-        onRequestRestore={triggerRestore}
-        restoring={restoring}
-        externalRestoreResult={restoreResult}
-      />
-      <RestoreConfirmDialog
-        open={restoreDialog}
-        onConfirm={handleConfirm}
-        onCancel={() => { setRestoreDialog(false); setPendingBackup(null) }}
-        meta={pendingBackup?._meta || null}
-      />
-    </>
-  )
-}
-
-// ─── Inner tab component that accepts onRequestRestore callback ──────────────
-function BackupRestoreTabInner({ onRequestRestore, restoring, externalRestoreResult }) {
+// ─── Live Supabase Backup & Restore Tab ──────────────────────────────────────
+function BackupRestoreTabFull({ isAdmin }) {
+  const qc = useQueryClient()
   const fileRef = useRef(null)
 
   const [backing,        setBacking]        = useState(false)
@@ -514,27 +90,36 @@ function BackupRestoreTabInner({ onRequestRestore, restoring, externalRestoreRes
   const [uploadedBackup, setUploadedBackup] = useState(null)
   const [validation,     setValidation]     = useState(null)
   const [showDetails,    setShowDetails]    = useState(false)
+  const [restoreDialog,  setRestoreDialog]  = useState(false)
+  const [restoring,      setRestoring]      = useState(false)
+  const [restoreResult,  setRestoreResult]  = useState(null)
 
-  function handleFullBackup() {
+  const { data: liveCounts = {}, isLoading: countsLoading, refetch: refetchCounts } = useQuery({
+    queryKey: ['backup-live-counts'],
+    queryFn: fetchLiveRecordCounts,
+  })
+
+  async function handleFullBackup() {
     setBacking(true)
     try {
-      const filename = downloadBackupJSON()
+      const { filename } = await downloadBackupJSON()
       setLastBackup(new Date().toISOString())
-      toast.success(`Backup downloaded: ${filename}`)
+      toast.success(`Live Supabase backup downloaded: ${filename}`)
+      refetchCounts()
     } catch (e) {
-      toast.error('Backup failed: ' + e.message)
+      toast.error('Backup failed: ' + (e.message || 'Unknown error'))
     } finally {
       setBacking(false)
     }
   }
 
-  function handleCSVExport() {
+  async function handleCSVExport() {
     setExportingCSV(true)
     try {
-      const count = exportModuleCSV(csvModule)
-      toast.success(`Exported ${count} records to CSV`)
+      const count = await exportModuleCSV(csvModule)
+      toast.success(`Exported ${count} live ${CSV_MODULES[csvModule]?.label || ''} record(s) to CSV`)
     } catch (e) {
-      toast.error('CSV export failed: ' + e.message)
+      toast.error('CSV export failed: ' + (e.message || 'Unknown error'))
     } finally {
       setExportingCSV(false)
     }
@@ -544,18 +129,20 @@ function BackupRestoreTabInner({ onRequestRestore, restoring, externalRestoreRes
     const file = e.target.files?.[0]
     if (!file) return
     if (!file.name.endsWith('.json')) {
-      toast.error('Please upload a .json backup file'); return
+      toast.error('Please upload a .json backup file')
+      return
     }
     setUploadedFile(file)
     setValidation(null)
+    setRestoreResult(null)
     const reader = new FileReader()
-    reader.onload = (evt) => {
+    reader.onload = async (evt) => {
       try {
         const obj = JSON.parse(evt.target.result)
-        const val = validateBackup(obj)
+        const val = await validateBackup(obj)
         setUploadedBackup(obj)
         setValidation(val)
-        if (val.valid) toast.success('Backup file is valid ✓')
+        if (val.valid) toast.success('Backup file verified ✓')
         else toast.error('Invalid backup file — see errors below')
       } catch {
         setValidation({ valid: false, errors: ['File is not valid JSON.'], warnings: [], meta: null })
@@ -567,52 +154,78 @@ function BackupRestoreTabInner({ onRequestRestore, restoring, externalRestoreRes
     e.target.value = ''
   }, [])
 
-  const currentCounts = (() => {
-    try { return buildBackupObject()._meta.record_counts } catch { return {} }
-  })()
+  async function handleConfirmRestore() {
+    if (!uploadedBackup) return
+    setRestoring(true)
+    setRestoreDialog(false)
+    try {
+      const result = await restoreFromBackup(uploadedBackup)
+      setRestoreResult(result)
+      if (result.success) {
+        qc.invalidateQueries()
+        refetchCounts()
+        toast.success('Backup restored safely into Supabase!')
+      } else {
+        toast.error(result.error || 'Restore failed')
+      }
+    } catch (e) {
+      setRestoreResult({ success: false, error: e.message || 'Restore failed', restoredCounts: null })
+      toast.error('Restore failed: ' + (e.message || 'Unknown error'))
+    } finally {
+      setRestoring(false)
+    }
+  }
+
   const csvModuleList = Object.entries(CSV_MODULES).map(([key, mod]) => ({ key, label: mod.label }))
 
   return (
     <div className="space-y-6 max-w-3xl">
-
       {/* Info banner */}
-      <div className="flex items-start gap-3 p-4 rounded-lg bg-blue-50 border border-blue-100">
-        <Info className="h-5 w-5 text-blue-500 shrink-0 mt-0.5" />
+      <div className="flex items-start gap-3 p-4 rounded-lg bg-blue-500/10 border border-blue-500/20">
+        <Info className="h-5 w-5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
         <div>
-          <p className="text-sm font-medium text-blue-800">About Backup & Restore</p>
-          <p className="text-xs text-blue-600 mt-0.5">
-            <strong>JSON Backup</strong> — exports all data for complete restoration.
-            <strong> CSV Export</strong> — for viewing in Excel / Sheets (read-only).
-            <strong> Restore</strong> — replaces all current data with the backup. Always backup first.
+          <p className="text-sm font-medium text-blue-700 dark:text-blue-300">Live Supabase Backup &amp; Export</p>
+          <p className="text-xs text-muted-foreground mt-0.5">
+            <strong>JSON Backup</strong> downloads all live Supabase business records with a SHA-256 checksum.{' '}
+            <strong>CSV Export</strong> downloads live tables for Excel / Google Sheets.{' '}
+            <strong>Safe Restore</strong> only inserts missing records and never wipes existing live rows.
           </p>
         </div>
       </div>
 
-      {/* ── Card 1: Full Backup ───────────────────────────────────────── */}
+      {/* ── Card 1: Full Live Backup ─────────────────────────────────── */}
       <Card>
         <CardHeader className="pb-3">
-          <div className="flex items-center gap-3">
-            <div className="flex items-center justify-center w-10 h-10 rounded-lg bg-primary/10 shrink-0">
-              <HardDrive className="h-5 w-5 text-primary" />
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="flex items-center justify-center w-10 h-10 rounded-lg bg-primary/10 shrink-0">
+                <HardDrive className="h-5 w-5 text-primary" />
+              </div>
+              <div>
+                <CardTitle className="text-base">Full Live Database Backup</CardTitle>
+                <CardDescription>Download all live Supabase tables as a verified .json snapshot</CardDescription>
+              </div>
             </div>
-            <div>
-              <CardTitle className="text-base">Full System Backup</CardTitle>
-              <CardDescription>Download all data as a single .json backup file</CardDescription>
-            </div>
+            <Button variant="ghost" size="icon" onClick={() => refetchCounts()} title="Refresh counts">
+              <RefreshCw className={cn('h-4 w-4', countsLoading && 'animate-spin')} />
+            </Button>
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
-          {/* Record counts grid */}
-          <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
-            {Object.entries(currentCounts).map(([key, count]) => (
-              <div key={key} className="p-2 rounded-md bg-muted/40 text-center">
-                <p className="text-base font-bold">{count}</p>
-                <p className="text-xs text-muted-foreground capitalize leading-tight mt-0.5">
-                  {key.replace(/_/g, ' ')}
-                </p>
-              </div>
-            ))}
-          </div>
+          {countsLoading ? (
+            <p className="text-xs text-muted-foreground py-3">Reading live table counts from Supabase…</p>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {Object.entries(liveCounts).map(([key, count]) => (
+                <div key={key} className="p-2 rounded-md bg-muted/40 text-center">
+                  <p className="text-base font-bold tabular-nums">{count}</p>
+                  <p className="text-xs text-muted-foreground capitalize leading-tight mt-0.5">
+                    {key.replace(/_/g, ' ')}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
 
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
             <Clock className="h-4 w-4" />
@@ -621,21 +234,21 @@ function BackupRestoreTabInner({ onRequestRestore, restoring, externalRestoreRes
 
           <Button onClick={handleFullBackup} disabled={backing} className="gap-2">
             <Download className="h-4 w-4" />
-            {backing ? 'Preparing...' : 'Download JSON Backup'}
+            {backing ? 'Exporting Live Database…' : 'Download Live JSON Backup'}
           </Button>
         </CardContent>
       </Card>
 
-      {/* ── Card 2: CSV Export ────────────────────────────────────────── */}
+      {/* ── Card 2: Live CSV Export ──────────────────────────────────── */}
       <Card>
         <CardHeader className="pb-3">
           <div className="flex items-center gap-3">
             <div className="flex items-center justify-center w-10 h-10 rounded-lg bg-green-500/10 shrink-0">
-              <FileSpreadsheet className="h-5 w-5 text-green-600" />
+              <FileSpreadsheet className="h-5 w-5 text-green-600 dark:text-green-400" />
             </div>
             <div>
-              <CardTitle className="text-base">Export Data (CSV)</CardTitle>
-              <CardDescription>Export any module to Excel-compatible CSV</CardDescription>
+              <CardTitle className="text-base">Export Live Data (Excel / CSV)</CardTitle>
+              <CardDescription>Download any live module directly from Supabase as UTF-8 CSV</CardDescription>
             </div>
           </div>
         </CardHeader>
@@ -649,11 +262,11 @@ function BackupRestoreTabInner({ onRequestRestore, restoring, externalRestoreRes
                 className={cn(
                   'p-2.5 rounded-lg border-2 text-left text-sm font-medium transition-colors',
                   csvModule === key
-                    ? 'border-green-500 bg-green-50 text-green-700'
+                    ? 'border-green-500 bg-green-500/10 text-green-700 dark:text-green-400'
                     : 'border-border hover:bg-muted/50'
                 )}
               >
-                {csvModule === key && <CheckCircle2 className="h-3.5 w-3.5 inline mr-1 text-green-600" />}
+                {csvModule === key && <CheckCircle2 className="h-3.5 w-3.5 inline mr-1 text-green-600 dark:text-green-400" />}
                 {label}
               </button>
             ))}
@@ -663,62 +276,57 @@ function BackupRestoreTabInner({ onRequestRestore, restoring, externalRestoreRes
             variant="outline"
             onClick={handleCSVExport}
             disabled={exportingCSV}
-            className="gap-2 border-green-500 text-green-700 hover:bg-green-50 hover:text-green-800"
+            className="gap-2 border-green-500/50 text-green-700 dark:text-green-400 hover:bg-green-500/10"
           >
             <Download className="h-4 w-4" />
-            {exportingCSV ? 'Exporting...' : `Export "${CSV_MODULES[csvModule]?.label}" CSV`}
+            {exportingCSV ? 'Exporting…' : `Export "${CSV_MODULES[csvModule]?.label}" CSV`}
           </Button>
         </CardContent>
       </Card>
 
-      {/* ── Card 3: Restore ───────────────────────────────────────────── */}
-      <Card className="border-orange-200">
+      {/* ── Card 3: Inspect & Safe Additive Restore ──────────────────── */}
+      <Card className="border-orange-500/30">
         <CardHeader className="pb-3">
           <div className="flex items-center gap-3">
             <div className="flex items-center justify-center w-10 h-10 rounded-lg bg-orange-500/10 shrink-0">
-              <Database className="h-5 w-5 text-orange-600" />
+              <Database className="h-5 w-5 text-orange-600 dark:text-orange-400" />
             </div>
             <div>
-              <CardTitle className="text-base">Restore from Backup</CardTitle>
-              <CardDescription>Upload a .json backup to restore all application data</CardDescription>
+              <CardTitle className="text-base">Inspect &amp; Restore Backup</CardTitle>
+              <CardDescription>Verify a .json backup checksum and safely restore missing records</CardDescription>
             </div>
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
-
-          {/* Warning */}
-          <div className="flex items-start gap-2 p-3 rounded-lg bg-orange-50 border border-orange-200">
+          <div className="flex items-start gap-2 p-3 rounded-lg bg-orange-500/10 border border-orange-500/20">
             <AlertTriangle className="h-4 w-4 text-orange-500 shrink-0 mt-0.5" />
-            <p className="text-xs text-orange-800">
-              <strong>Caution:</strong> Restoring will replace ALL current customers, jobs, invoices, payments,
-              vehicles, fuel, inventory, and expense data with the backup's contents.
-              An automatic pre-restore safety snapshot is taken; if anything fails the data is rolled back.
+            <p className="text-xs text-muted-foreground">
+              <strong className="text-foreground">Non-destructive mode:</strong> Restore inserts missing records in
+              foreign-key order without deleting existing live data. Admin access is required to execute a restore.
             </p>
           </div>
 
-          {/* Upload */}
           <input ref={fileRef} type="file" accept=".json,application/json" onChange={handleFileChange} className="hidden" />
           <Button variant="outline" onClick={() => fileRef.current?.click()} className="gap-2">
             <Upload className="h-4 w-4" />
-            {uploadedFile ? `📄 ${uploadedFile.name}` : 'Choose Backup File (.json)'}
+            {uploadedFile ? uploadedFile.name : 'Choose Backup File (.json)'}
           </Button>
 
-          {/* Validation */}
           {validation && (
             <div className={cn(
               'rounded-lg border p-3 space-y-1.5',
-              validation.valid ? 'border-green-200 bg-green-50' : 'border-red-200 bg-red-50'
+              validation.valid ? 'border-green-500/30 bg-green-500/10' : 'border-red-500/30 bg-red-500/10'
             )}>
               <div className="flex items-center gap-2">
                 {validation.valid
-                  ? <CheckCircle2 className="h-4 w-4 text-green-600 shrink-0" />
+                  ? <CheckCircle2 className="h-4 w-4 text-green-600 dark:text-green-400 shrink-0" />
                   : <AlertTriangle className="h-4 w-4 text-red-500 shrink-0" />}
-                <p className={cn('text-sm font-semibold', validation.valid ? 'text-green-700' : 'text-red-700')}>
-                  {validation.valid ? 'Valid backup — ready to restore' : 'Invalid backup file'}
+                <p className={cn('text-sm font-semibold', validation.valid ? 'text-green-700 dark:text-green-400' : 'text-red-600 dark:text-red-400')}>
+                  {validation.valid ? 'Valid backup file (checksum verified)' : 'Invalid backup file'}
                 </p>
               </div>
-              {validation.errors.map((e, i) => <p key={i} className="text-xs text-red-600 ml-6">✗ {e}</p>)}
-              {validation.warnings.map((w, i) => <p key={i} className="text-xs text-orange-600 ml-6">⚠ {w}</p>)}
+              {validation.errors.map((e, i) => <p key={i} className="text-xs text-red-600 dark:text-red-400 ml-6">✗ {e}</p>)}
+              {validation.warnings.map((w, i) => <p key={i} className="text-xs text-orange-600 dark:text-orange-400 ml-6">⚠ {w}</p>)}
 
               {validation.meta && (
                 <>
@@ -748,42 +356,41 @@ function BackupRestoreTabInner({ onRequestRestore, restoring, externalRestoreRes
             </div>
           )}
 
-          {/* Restore button */}
           {validation?.valid && (
-            <Button
-              variant="destructive"
-              onClick={() => onRequestRestore(uploadedBackup)}
-              disabled={restoring}
-              className="gap-2"
-            >
-              <RefreshCw className={cn('h-4 w-4', restoring && 'animate-spin')} />
-              {restoring ? 'Restoring...' : 'Restore This Backup'}
-            </Button>
+            isAdmin ? (
+              <Button
+                variant="default"
+                onClick={() => setRestoreDialog(true)}
+                disabled={restoring}
+                className="gap-2"
+              >
+                <RefreshCw className={cn('h-4 w-4', restoring && 'animate-spin')} />
+                {restoring ? 'Restoring…' : 'Restore Missing Records'}
+              </Button>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                Only Admin users can execute a database restore.
+              </p>
+            )
           )}
 
-          {/* Result */}
-          {externalRestoreResult && (
+          {restoreResult && (
             <div className={cn(
               'rounded-lg border p-3',
-              externalRestoreResult.success ? 'border-green-200 bg-green-50' : 'border-red-200 bg-red-50'
+              restoreResult.success ? 'border-green-500/30 bg-green-500/10' : 'border-red-500/30 bg-red-500/10'
             )}>
               <div className="flex items-center gap-2">
-                {externalRestoreResult.success
-                  ? <CheckCircle2 className="h-4 w-4 text-green-600" />
+                {restoreResult.success
+                  ? <CheckCircle2 className="h-4 w-4 text-green-600 dark:text-green-400" />
                   : <AlertTriangle className="h-4 w-4 text-red-500" />}
-                <p className={cn('text-sm font-medium', externalRestoreResult.success ? 'text-green-700' : 'text-red-700')}>
-                  {externalRestoreResult.success
-                    ? 'Restore completed! Refresh the page to see the restored data.'
-                    : 'Restore failed — data was safely rolled back.'}
+                <p className={cn('text-sm font-medium', restoreResult.success ? 'text-green-700 dark:text-green-400' : 'text-red-600 dark:text-red-400')}>
+                  {restoreResult.success
+                    ? 'Safe additive restore completed! All queries have been refreshed.'
+                    : 'Restore encountered an error.'}
                 </p>
               </div>
-              {externalRestoreResult.error && (
-                <p className="text-xs text-red-600 mt-1 ml-6">{externalRestoreResult.error}</p>
-              )}
-              {externalRestoreResult.success && (
-                <Button size="sm" variant="outline" className="mt-2 ml-6 gap-1" onClick={() => window.location.reload()}>
-                  <RefreshCw className="h-3 w-3" /> Refresh Page Now
-                </Button>
+              {restoreResult.error && (
+                <p className="text-xs text-red-600 dark:text-red-400 mt-1 ml-6">{restoreResult.error}</p>
               )}
             </div>
           )}
@@ -796,108 +403,13 @@ function BackupRestoreTabInner({ onRequestRestore, restoring, externalRestoreRes
           )}
         </CardContent>
       </Card>
-    </div>
-  )
-}
 
-// ─── Profit Margin Settings ───────────────────────────────────────────────────
-function ProfitMarginTab() {
-  const STORAGE_KEY = 'borwell_profit_margin'
-  const [saved, setSaved] = useState(() => {
-    try { return JSON.parse(localStorage.getItem(STORAGE_KEY)) || { margin: 15 } } catch { return { margin: 15 } }
-  })
-  const [customValue, setCustomValue] = useState(saved.margin.toString())
-  const [selected, setSelected] = useState(() => {
-    const presets = [10, 15, 20]
-    return presets.includes(saved.margin) ? saved.margin : 'custom'
-  })
-
-  function save(margin) {
-    const val = { margin: Number(margin) }
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(val))
-    setSaved(val)
-    toast.success(`Profit margin set to ${margin}%`)
-  }
-
-  function handlePreset(v) {
-    setSelected(v)
-    setCustomValue(v.toString())
-    save(v)
-  }
-
-  function handleCustomSave() {
-    const val = parseFloat(customValue)
-    if (!val || val <= 0 || val > 100) { toast.error('Enter a valid percentage between 1 and 100'); return }
-    save(val)
-  }
-
-  return (
-    <div className="max-w-lg space-y-4">
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
-            <BarChart3 className="h-5 w-5 text-primary" />
-            Profit Margin Settings
-          </CardTitle>
-          <CardDescription>
-            Configure your estimated profit margin. Used on the Dashboard to calculate Estimated Net Profit.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="space-y-2">
-            <Label className="text-sm font-medium">Select Profit Margin %</Label>
-            <div className="grid grid-cols-3 gap-3">
-              {[10, 15, 20].map(v => (
-                <button
-                  key={v}
-                  type="button"
-                  onClick={() => handlePreset(v)}
-                  className={cn(
-                    'flex flex-col items-center justify-center p-4 rounded-xl border-2 transition-all',
-                    selected === v ? 'border-primary bg-primary/5' : 'border-border hover:bg-muted/50'
-                  )}
-                >
-                  <Percent className="h-5 w-5 mb-1 text-muted-foreground" />
-                  <span className="text-xl font-bold">{v}%</span>
-                  {selected === v && <span className="text-[10px] text-primary font-medium mt-1">✓ Active</span>}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <Label>Custom Percentage</Label>
-            <div className="flex gap-2">
-              <Input
-                type="number"
-                min="1" max="100" step="0.1"
-                value={customValue}
-                onChange={e => { setCustomValue(e.target.value); setSelected('custom') }}
-                placeholder="e.g. 12.5"
-                className="flex-1"
-              />
-              <span className="flex items-center px-3 text-muted-foreground font-medium">%</span>
-              <Button onClick={handleCustomSave} variant="outline">Save</Button>
-            </div>
-          </div>
-
-          {/* Current setting summary */}
-          <div className="rounded-lg bg-muted/40 p-4 space-y-1">
-            <p className="text-sm font-medium">Currently Configured: <span className="text-primary font-bold">{saved.margin}%</span></p>
-            <p className="text-xs text-muted-foreground">
-              Example: If Total Billed = ₹1,00,000 → Gross Profit = ₹{(100000 * saved.margin / 100).toLocaleString('en-IN')}
-            </p>
-            <p className="text-xs text-muted-foreground">
-              Net Profit = Gross Profit − Total Business Expenses
-            </p>
-          </div>
-
-          <div className="text-xs text-muted-foreground border border-dashed border-muted-foreground/30 rounded-lg p-3">
-            ⚠️ <strong>Note:</strong> This is an <em>estimated</em> profit margin, not actual job-level profitability.
-            It represents the assumed profit percentage on total revenue. Actual profit may vary based on real costs.
-          </div>
-        </CardContent>
-      </Card>
+      <RestoreConfirmDialog
+        open={restoreDialog}
+        onConfirm={handleConfirmRestore}
+        onCancel={() => setRestoreDialog(false)}
+        meta={uploadedBackup?._meta || null}
+      />
     </div>
   )
 }
@@ -953,7 +465,6 @@ export default function SettingsPage() {
       toast.success('Password updated successfully!')
       setPwForm({ newPw: '', confirmPw: '' })
     } catch (err) {
-      // Show a helpful, friendly message for demo mode
       if (err.message?.includes('DEMO_MODE')) {
         toast.info('Password change is disabled in Demo/Preview mode. Connect your Supabase project to enable this.', { duration: 5000 })
       } else {
@@ -976,15 +487,12 @@ export default function SettingsPage() {
           <TabsTrigger value="navigation"><Smartphone className="h-4 w-4 mr-1" />{t('navigation', lang)}</TabsTrigger>
           <TabsTrigger value="language"><Languages className="h-4 w-4 mr-1" />{t('language', lang)}</TabsTrigger>
           <TabsTrigger value="appearance"><Sun className="h-4 w-4 mr-1" />Appearance</TabsTrigger>
-          <TabsTrigger value="profit"><BarChart3 className="h-4 w-4 mr-1" />Profit Margin</TabsTrigger>
           <TabsTrigger value="backup"><HardDrive className="h-4 w-4 mr-1" />{t('backup_restore', lang)}</TabsTrigger>
         </TabsList>
 
         {/* Profile tab */}
         <TabsContent value="profile">
           <div className="space-y-5 max-w-md">
-
-            {/* ── Account Info Card ── */}
             <Card>
               <CardHeader><CardTitle>My Profile</CardTitle><CardDescription>Your account information</CardDescription></CardHeader>
               <CardContent className="space-y-4">
@@ -994,14 +502,13 @@ export default function SettingsPage() {
                   <div><p className="text-xs text-muted-foreground">Role</p><Badge variant={roleColors[profile?.role] || 'outline'} className="capitalize">{profile?.role}</Badge></div>
                   {profile?.phone && <div><p className="text-xs text-muted-foreground">Phone</p><p>{profile.phone}</p></div>}
                 </div>
-                <div className="p-4 bg-blue-50 rounded-lg">
-                  <p className="text-sm text-blue-700 font-medium">Database: Supabase</p>
-                  <p className="text-xs text-blue-600 mt-1">Configure VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in your .env file to connect to your Supabase project.</p>
+                <div className="p-4 bg-blue-500/10 border border-blue-500/20 rounded-lg">
+                  <p className="text-sm text-blue-700 dark:text-blue-300 font-medium">Database: Supabase</p>
+                  <p className="text-xs text-muted-foreground mt-1">Connected to your live Supabase PostgreSQL project.</p>
                 </div>
               </CardContent>
             </Card>
 
-            {/* ── Change Password Card ── */}
             <Card>
               <CardHeader>
                 <CardTitle className="flex items-center gap-2">
@@ -1011,7 +518,6 @@ export default function SettingsPage() {
                 <CardDescription>Update your login password. Use at least 6 characters.</CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
-                {/* New Password */}
                 <div className="space-y-1">
                   <Label htmlFor="new-pw">New Password</Label>
                   <div className="relative">
@@ -1030,14 +536,11 @@ export default function SettingsPage() {
                       onClick={() => setShowNewPw(v => !v)}
                       className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
                     >
-                      {showNewPw
-                        ? <EyeOff className="h-4 w-4" />
-                        : <Eye className="h-4 w-4" />}
+                      {showNewPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                     </button>
                   </div>
                 </div>
 
-                {/* Confirm Password */}
                 <div className="space-y-1">
                   <Label htmlFor="confirm-pw">Confirm New Password</Label>
                   <div className="relative">
@@ -1056,14 +559,11 @@ export default function SettingsPage() {
                       onClick={() => setShowConfirmPw(v => !v)}
                       className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
                     >
-                      {showConfirmPw
-                        ? <EyeOff className="h-4 w-4" />
-                        : <Eye className="h-4 w-4" />}
+                      {showConfirmPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                     </button>
                   </div>
                 </div>
 
-                {/* Strength hint */}
                 {pwForm.newPw && pwForm.newPw.length < 6 && (
                   <p className="text-xs text-destructive">Password must be at least 6 characters.</p>
                 )}
@@ -1074,16 +574,11 @@ export default function SettingsPage() {
                   <p className="text-xs text-green-600">✓ Passwords match</p>
                 )}
 
-                <Button
-                  className="w-full"
-                  onClick={handleChangePassword}
-                  disabled={pwLoading}
-                >
+                <Button className="w-full" onClick={handleChangePassword} disabled={pwLoading}>
                   {pwLoading ? 'Updating Password...' : 'Update Password'}
                 </Button>
               </CardContent>
             </Card>
-
           </div>
         </TabsContent>
 
@@ -1215,18 +710,8 @@ export default function SettingsPage() {
             </CardHeader>
             <CardContent className="space-y-3">
               {[
-                {
-                  value: 'light',
-                  label: 'Light Mode',
-                  desc: 'Clean, bright interface. Best for well-lit environments.',
-                  icon: Sun,
-                },
-                {
-                  value: 'dark',
-                  label: 'Dark Mode',
-                  desc: 'Premium dark theme. Easy on eyes in low-light conditions.',
-                  icon: Moon,
-                },
+                { value: 'light', label: 'Light Mode', desc: 'Clean, bright interface. Best for well-lit environments.', icon: Sun },
+                { value: 'dark',  label: 'Dark Mode',  desc: 'Premium dark theme. Easy on eyes in low-light conditions.', icon: Moon },
               ].map(opt => (
                 <button
                   key={opt.value}
@@ -1251,14 +736,9 @@ export default function SettingsPage() {
           </Card>
         </TabsContent>
 
-        {/* Profit Margin Settings tab */}
-        <TabsContent value="profit">
-          <ProfitMarginTab />
-        </TabsContent>
-
         {/* Backup & Restore tab */}
         <TabsContent value="backup">
-          <BackupRestoreTabFull />
+          <BackupRestoreTabFull isAdmin={profile?.role === 'admin'} />
         </TabsContent>
       </Tabs>
 

@@ -1,7 +1,7 @@
-import React from 'react'
+import React, { useState, useMemo, useCallback } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { vehiclesApi, jobsApi, fuelApi, expensesApi, inventoryApi, isIncomeMarkerExpense } from '@/lib/api'
+import { vehiclesApi, jobsApi, fuelApi, expensesApi, inventoryApi, vehicleAccountingApi, isIncomeMarkerExpense } from '@/lib/api'
 import { formatCurrency, formatDate, formatDepth } from '@/lib/format'
 import LoadingSpinner from '@/components/LoadingSpinner'
 import { JobStatusBadge } from '@/components/StatusBadge'
@@ -11,13 +11,31 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { ArrowLeft, Truck, Wrench, Fuel, Package, Receipt, IndianRupee, Calculator } from 'lucide-react'
 import VehicleAccountingTab from '@/components/VehicleAccountingTab'
+import { formatFuelModeLabel } from '@/components/FuelQuickFields'
 import { useLang } from '@/contexts/LangContext'
 import { t } from '@/lib/i18n'
+
+// Sort fuel entries newest first (date desc, then created_at desc) without mutating input
+export function sortVehicleFuelEntries(entries = []) {
+  return [...entries].sort((a, b) => {
+    const dateDiff = String(b?.entry_date || '').localeCompare(String(a?.entry_date || ''))
+    if (dateDiff !== 0) return dateDiff
+    return String(b?.created_at || '').localeCompare(String(a?.created_at || ''))
+  })
+}
+
+export function formatFuelQty(qty) {
+  const n = Number(qty)
+  if (!Number.isFinite(n) || n <= 0) return null
+  return `${Number(n.toFixed(2))} L`
+}
 
 export default function VehicleDetailPage() {
   const { lang } = useLang()
   const { id } = useParams()
   const navigate = useNavigate()
+  const [activeTab, setActiveTab] = useState('accounting')
+  const [acctSummary, setAcctSummary] = useState(null)
 
   const { data: summary, isLoading } = useQuery({
     queryKey: ['vehicle-summary', id],
@@ -49,15 +67,49 @@ export default function VehicleDetailPage() {
     queryFn: () => expensesApi.getAll({ vehicle_id: id }).then(r => r.data || []),
   })
 
+  // Reuse existing vehicleAccountingApi commission calculation for all-time Company Share (KB)
+  const { data: allVehicleInvoices = [] } = useQuery({
+    queryKey: ['vehicle-accounting', id, null, null],
+    queryFn: () => vehicleAccountingApi.getInvoicesByVehicle(id, { from: null, to: null }).then(r => r.data || []),
+  })
+
+  const handleAcctSummary = useCallback((next) => {
+    setAcctSummary(prev =>
+      prev &&
+      prev.jobCount === next.jobCount &&
+      prev.totalInv === next.totalInv &&
+      prev.totalFuel === next.totalFuel &&
+      prev.totalCoShare === next.totalCoShare
+        ? prev
+        : next
+    )
+  }, [])
+
+  const realExpenses = useMemo(
+    () => expenses.filter(e => !isIncomeMarkerExpense(e.description)),
+    [expenses]
+  )
+
   if (isLoading) return <LoadingSpinner />
   if (!summary) return <div className="text-center py-16 text-muted-foreground">Vehicle not found</div>
 
-  const realExpenses = expenses.filter(e => !isIncomeMarkerExpense(e.description))
-  const totalFuel = fuelEntries.reduce((s, f) => s + Number(f.total_amount || 0), 0)
-  const totalExpenses = realExpenses.reduce((s, e) => s + Number(e.amount || 0), 0)
+  const sortedFuelEntries = sortVehicleFuelEntries(fuelEntries)
+  const totalFuel = sortedFuelEntries.reduce((s, f) => s + Number(f.total_amount || 0), 0)
+  const totalLitres = sortedFuelEntries.reduce((s, f) => {
+    const q = Number(f.quantity_litres ?? f.litres ?? 0)
+    return s + (Number.isFinite(q) && q > 0 ? q : 0)
+  }, 0)
+  const allTimeCompanyShare = allVehicleInvoices.reduce((s, inv) => s + Number(inv.totalCompanyShare || 0), 0)
+
+  // When Accounting tab is active, reflect its active date filter across all 4 top summary cards
+  const useAcct = activeTab === 'accounting' && acctSummary !== null
+  const topJobs         = useAcct ? acctSummary.jobCount     : (summary.total_jobs || 0)
+  const topIncome       = useAcct ? acctSummary.totalInv     : summary.total_income
+  const topFuel         = useAcct ? acctSummary.totalFuel    : totalFuel
+  const topCompanyShare = useAcct ? acctSummary.totalCoShare : allTimeCompanyShare
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0 max-w-full">
       <Button variant="ghost" onClick={() => navigate(-1)} className="gap-2"><ArrowLeft className="h-4 w-4" />Back</Button>
 
       <Card>
@@ -74,13 +126,13 @@ export default function VehicleDetailPage() {
       </Card>
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <Card><CardContent className="p-4 text-center"><p className="text-xs text-muted-foreground">Total Jobs</p><p className="text-2xl font-bold">{summary.total_jobs || 0}</p></CardContent></Card>
-        <Card><CardContent className="p-4 text-center"><p className="text-xs text-muted-foreground">Income</p><p className="text-xl font-bold text-green-600">{formatCurrency(summary.total_income)}</p></CardContent></Card>
-        <Card><CardContent className="p-4 text-center"><p className="text-xs text-muted-foreground">Fuel</p><p className="text-xl font-bold text-orange-600">{formatCurrency(totalFuel)}</p></CardContent></Card>
-        <Card><CardContent className="p-4 text-center"><p className="text-xs text-muted-foreground">Other Expenses</p><p className="text-xl font-bold text-red-600">{formatCurrency(totalExpenses)}</p></CardContent></Card>
+        <Card><CardContent className="p-4 text-center"><p className="text-xs text-muted-foreground">Total Jobs</p><p className="text-2xl font-bold">{topJobs}</p></CardContent></Card>
+        <Card><CardContent className="p-4 text-center"><p className="text-xs text-muted-foreground">Income</p><p className="text-xl font-bold text-green-600">{formatCurrency(topIncome)}</p></CardContent></Card>
+        <Card><CardContent className="p-4 text-center"><p className="text-xs text-muted-foreground">Fuel</p><p className="text-xl font-bold text-orange-600">{formatCurrency(topFuel)}</p></CardContent></Card>
+        <Card><CardContent className="p-4 text-center"><p className="text-xs text-muted-foreground">Company Share (KB)</p><p className="text-xl font-bold text-green-600">{formatCurrency(topCompanyShare)}</p></CardContent></Card>
       </div>
 
-      <Tabs defaultValue="jobs">
+      <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList className="w-full sm:w-auto flex-wrap h-auto gap-1">
           <TabsTrigger value="jobs"><Wrench className="h-4 w-4 mr-1" />Jobs ({jobs.length})</TabsTrigger>
           <TabsTrigger value="fuel"><Fuel className="h-4 w-4 mr-1" />Fuel ({fuelEntries.length})</TabsTrigger>
@@ -107,30 +159,81 @@ export default function VehicleDetailPage() {
         </TabsContent>
 
         <TabsContent value="fuel" className="mt-4 space-y-3">
-          <div className="flex justify-between items-center p-4 bg-orange-50 dark:bg-orange-950/30 border border-orange-200/60 dark:border-orange-900/50 rounded-lg mb-2">
+          <div className="flex justify-between items-center p-4 bg-orange-50 dark:bg-orange-950/30 border border-orange-200/60 dark:border-orange-900/50 rounded-lg">
             <span className="font-medium">Total Fuel Cost</span>
             <span className="text-xl font-bold text-orange-600 dark:text-orange-400">{formatCurrency(totalFuel)}</span>
           </div>
-          {fuelEntries.length === 0 ? <p className="text-center py-8 text-muted-foreground">No fuel entries</p> : fuelEntries.map(f => {
-            const lrText = Number(f.quantity_litres) > 0
-              ? (Number(f.rate_per_litre) > 0 ? `${f.quantity_litres}L @ ₹${f.rate_per_litre}/L` : `${f.quantity_litres}L`)
-              : (Number(f.rate_per_litre) > 0 ? `@ ₹${f.rate_per_litre}/L` : null)
-            return (
-              <Card key={f.id}><CardContent className="p-4 flex items-center justify-between gap-4">
-                <div>
-                  <p className="font-semibold">{formatCurrency(f.total_amount)}</p>
-                  <p className="text-sm text-muted-foreground">
-                    {formatDate(f.entry_date)}{lrText ? ` · ${lrText}` : ''}
-                  </p>
-                  {f.fuel_suppliers?.name && <p className="text-xs text-muted-foreground">Pump: {f.fuel_suppliers.name}</p>}
-                  {f.notes && <p className="text-xs text-muted-foreground mt-0.5">{f.notes}</p>}
-                </div>
-                <Badge variant={f.payment_mode === 'credit' ? 'warning' : 'outline'} className="capitalize">
-                  {f.payment_mode?.replace('_', ' ') || 'cash'}
-                </Badge>
-              </CardContent></Card>
-            )
-          })}
+
+          {sortedFuelEntries.length === 0 ? (
+            <p className="text-center py-8 text-muted-foreground">No fuel entries</p>
+          ) : (
+            <div className="rounded-lg border overflow-x-auto bg-card">
+              <table className="w-full text-sm min-w-[680px]">
+                <thead className="bg-muted/50">
+                  <tr>
+                    <th className="text-left p-3 font-medium whitespace-nowrap">Date</th>
+                    <th className="text-left p-3 font-medium whitespace-nowrap">Vehicle</th>
+                    <th className="text-left p-3 font-medium whitespace-nowrap">Petrol Pump / Supplier</th>
+                    <th className="text-left p-3 font-medium">Fuel Details</th>
+                    <th className="text-right p-3 font-medium whitespace-nowrap">Quantity</th>
+                    <th className="text-right p-3 font-medium whitespace-nowrap">Rate</th>
+                    <th className="text-right p-3 font-medium text-orange-600 dark:text-orange-400 whitespace-nowrap">Total Amount</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sortedFuelEntries.map(f => {
+                    const vehName = f.vehicles?.name || summary.name || '—'
+                    const vehReg  = f.vehicles?.reg_number || summary.reg_number || ''
+                    const pump    = f.fuel_suppliers?.name || '—'
+                    const qtyTxt  = formatFuelQty(f.quantity_litres ?? f.litres)
+                    const rateNum = Number(f.rate_per_litre)
+                    const rateTxt = Number.isFinite(rateNum) && rateNum > 0 ? `${formatCurrency(rateNum)}/L` : '—'
+                    const detailParts = [f.fuel_type, f.notes].map(v => String(v || '').trim()).filter(Boolean)
+                    const modeLabel = f.payment_mode ? formatFuelModeLabel(f.payment_mode) : null
+
+                    return (
+                      <tr key={f.id} className="border-t hover:bg-muted/30 transition-colors">
+                        <td className="p-3 text-muted-foreground whitespace-nowrap">{formatDate(f.entry_date)}</td>
+                        <td className="p-3">
+                          <div className="font-medium leading-tight">{vehName}</div>
+                          {vehReg && <div className="text-xs text-muted-foreground">{vehReg}</div>}
+                        </td>
+                        <td className="p-3 text-muted-foreground">{pump}</td>
+                        <td className="p-3">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {detailParts.length > 0 && (
+                              <span className="text-foreground">{detailParts.join(' · ')}</span>
+                            )}
+                            {modeLabel && (
+                              <Badge variant={f.payment_mode === 'credit' ? 'warning' : 'outline'} className="text-xs">
+                                {modeLabel}
+                              </Badge>
+                            )}
+                            {detailParts.length === 0 && !modeLabel && (
+                              <span className="text-muted-foreground">—</span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="p-3 text-right whitespace-nowrap text-muted-foreground">{qtyTxt || '—'}</td>
+                        <td className="p-3 text-right whitespace-nowrap text-muted-foreground">{rateTxt}</td>
+                        <td className="p-3 text-right font-semibold text-orange-600 dark:text-orange-400 whitespace-nowrap">
+                          {formatCurrency(f.total_amount)}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                  <tr className="border-t bg-muted/60 font-bold text-sm">
+                    <td colSpan={4} className="p-3 text-right">Total</td>
+                    <td className="p-3 text-right whitespace-nowrap">{formatFuelQty(totalLitres) || '—'}</td>
+                    <td className="p-3 text-right text-muted-foreground">—</td>
+                    <td className="p-3 text-right text-orange-600 dark:text-orange-400 whitespace-nowrap">
+                      {formatCurrency(totalFuel)}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          )}
         </TabsContent>
 
         <TabsContent value="pipes" className="mt-4 space-y-3">
@@ -162,7 +265,14 @@ export default function VehicleDetailPage() {
         </TabsContent>
 
         <TabsContent value="accounting" className="mt-4">
-          <VehicleAccountingTab vehicleId={id} vehicleName={vehicle?.name} fuelEntries={fuelEntries} expenses={realExpenses} />
+          <VehicleAccountingTab
+            vehicleId={id}
+            vehicleName={vehicle?.name || summary?.name}
+            vehicleReg={vehicle?.reg_number || summary?.reg_number}
+            fuelEntries={fuelEntries}
+            expenses={realExpenses}
+            onSummaryChange={handleAcctSummary}
+          />
         </TabsContent>
       </Tabs>
     </div>

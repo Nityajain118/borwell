@@ -551,6 +551,7 @@ function QuickEntryDialog({ onClose, onSuccess }) {
   // Smart Fuel Expense fields (shown only when entryType==='debit' && txnType==='fuel_expense')
   const [supplierId, setSupplierId] = useState('')
   const [vehicleId, setVehicleId]   = useState('')
+  const [fuelType, setFuelType]     = useState('diesel')
   const [fuelLitres, setFuelLitres] = useState('')
   const [fuelRate, setFuelRate]     = useState('')
 
@@ -731,6 +732,7 @@ function QuickEntryDialog({ onClose, onSuccess }) {
         category_id:       categoryId || null,
         vehicle_id:        isFuelQuick ? vehicleId : null,
         supplier_id:       isFuelQuick ? supplierId : null,
+        fuel_type:         isFuelQuick ? fuelType : null,
         quantity_litres:   isFuelQuick && fuelLitres !== '' ? Number(fuelLitres) : null,
         rate_per_litre:    isFuelQuick && fuelRate   !== '' ? Number(fuelRate)   : null,
         client_request_id: isFuelQuick ? clientRequestIdRef.current : null,
@@ -927,6 +929,8 @@ function QuickEntryDialog({ onClose, onSuccess }) {
                 onSupplierChange={setSupplierId}
                 vehicleId={vehicleId}
                 onVehicleChange={setVehicleId}
+                fuelType={fuelType}
+                onFuelTypeChange={setFuelType}
                 litres={fuelLitres}
                 onLitresChange={setFuelLitres}
                 rate={fuelRate}

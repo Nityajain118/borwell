@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { vehiclesApi, driversApi } from '@/lib/api'
 import { formatCurrency } from '@/lib/format'
 import PageHeader from '@/components/PageHeader'
@@ -87,6 +87,7 @@ function DriverForm({ driver, vehicles, onSave, onCancel, loading }) {
 
 export default function VehiclesPage() {
   const qc = useQueryClient()
+  const navigate = useNavigate()
   const { lang } = useLang()
   const [showVehicleForm, setShowVehicleForm] = useState(false)
   const [showDriverForm, setShowDriverForm] = useState(false)
@@ -148,7 +149,19 @@ export default function VehiclesPage() {
           ) : (
             <div className="grid gap-4 md:grid-cols-2">
               {vehicles.map(v => (
-                <Card key={v.id} className="hover:shadow-md transition-shadow">
+                <Card
+                  key={v.id}
+                  role="link"
+                  tabIndex={0}
+                  onClick={() => navigate(`/vehicles/${v.id}`)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      navigate(`/vehicles/${v.id}`)
+                    }
+                  }}
+                  className="cursor-pointer hover:shadow-md hover:border-primary/40 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
                   <CardContent className="p-5">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-3">
@@ -159,8 +172,25 @@ export default function VehiclesPage() {
                         </div>
                       </div>
                       <div className="flex gap-1 shrink-0">
-                        <Button variant="ghost" size="icon" onClick={() => { setEditingVehicle(v); setShowVehicleForm(true) }}><Edit2 className="h-4 w-4" /></Button>
-                        <Link to={`/vehicles/${v.id}`}><Button variant="ghost" size="icon"><ChevronRight className="h-4 w-4" /></Button></Link>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label={`Edit ${v.name}`}
+                          onClick={e => {
+                            e.stopPropagation()
+                            setEditingVehicle(v)
+                            setShowVehicleForm(true)
+                          }}
+                        >
+                          <Edit2 className="h-4 w-4" />
+                        </Button>
+                        <Link
+                          to={`/vehicles/${v.id}`}
+                          aria-label={`View ${v.name} details`}
+                          onClick={e => e.stopPropagation()}
+                        >
+                          <Button variant="ghost" size="icon"><ChevronRight className="h-4 w-4" /></Button>
+                        </Link>
                       </div>
                     </div>
                     <div className="grid grid-cols-3 gap-2 mt-4 text-center">

@@ -1,6 +1,7 @@
 import { supabase } from './supabase'
 import { todayLocalISO } from './format'
 import { store, mockDrivers } from './mockData'
+import { isExcludedPipeType, isGodownLocation, validateNewPipeType, PREDEFINED_PIPE_TYPES, normalizePipeName } from './pipeInventory'
 
 // Set to true when DEMO_MODE is active (matches AuthContext)
 const DEMO_MODE = false
@@ -32,6 +33,12 @@ export const INCOME_MARKERS = ['[OTHER INCOME]', '[CREDIT']
 export function isIncomeMarkerExpense(description) {
   const d = String(description || '').trim().toUpperCase()
   return INCOME_MARKERS.some(m => d.startsWith(m))
+}
+
+// Soft-delete marker used automatically when Supabase RLS blocks hard DELETE on `expenses`.
+export const DELETED_MARKER = '[DELETED]'
+export function isDeletedExpense(description) {
+  return String(description || '').trim().toUpperCase().startsWith(DELETED_MARKER)
 }
 
 // ── Customers ─────────────────────────────────────────────
@@ -333,9 +340,16 @@ export const fuelApi = {
       rate_per_litre = null,
       amount_paid = null,
       notes = null,
+      fuel_type = null,
       client_request_id = null,
       require_supplier = true,
     } = payload
+
+    const cleanNoteBase = notes ? String(notes).replace(/^\[(diesel|petrol)\]\s*/i, '').trim() : ''
+    const ftNorm = String(fuel_type || '').toLowerCase().trim()
+    const encodedNotes = (ftNorm === 'diesel' || ftNorm === 'petrol')
+      ? (cleanNoteBase ? `[${ftNorm === 'petrol' ? 'Petrol' : 'Diesel'}] ${cleanNoteBase}` : `[${ftNorm === 'petrol' ? 'Petrol' : 'Diesel'}]`)
+      : (cleanNoteBase || null)
 
     const qty   = quantity_litres !== '' && quantity_litres !== null && quantity_litres !== undefined ? Number(quantity_litres) : null
     const rate  = rate_per_litre  !== '' && rate_per_litre  !== null && rate_per_litre  !== undefined ? Number(rate_per_litre)  : null
@@ -378,7 +392,7 @@ export const fuelApi = {
       p_quantity_litres:   qty,
       p_rate_per_litre:    rate,
       p_amount_paid:       amount_paid !== null && amount_paid !== undefined && amount_paid !== '' ? Number(amount_paid) : null,
-      p_notes:             notes || null,
+      p_notes:             encodedNotes,
       p_client_request_id: client_request_id || null,
       p_require_supplier:  Boolean(require_supplier),
     })
@@ -399,7 +413,7 @@ export const fuelApi = {
           total_amount: total,
           payment_mode: mode,
           amount_paid: mode === 'credit' ? Number(amount_paid || 0) : total,
-          notes: notes || null,
+          notes: encodedNotes,
           created_by: payload.created_by || null,
         }).select().single()
       }
@@ -452,6 +466,12 @@ export const fuelApi = {
       })
     }
 
+    const cleanNoteBase = payload.notes ? String(payload.notes).replace(/^\[(diesel|petrol)\]\s*/i, '').trim() : ''
+    const ftNorm = String(payload.fuel_type || '').toLowerCase().trim()
+    const encodedNotes = (ftNorm === 'diesel' || ftNorm === 'petrol')
+      ? (cleanNoteBase ? `[${ftNorm === 'petrol' ? 'Petrol' : 'Diesel'}] ${cleanNoteBase}` : `[${ftNorm === 'petrol' ? 'Petrol' : 'Diesel'}]`)
+      : (cleanNoteBase || null)
+
     const { data, error } = await supabase.rpc('update_fuel_entry_safe', {
       p_id:               id,
       p_vehicle_id:       payload.vehicle_id,
@@ -462,7 +482,7 @@ export const fuelApi = {
       p_quantity_litres:  qty,
       p_rate_per_litre:   rate,
       p_amount_paid:      payload.amount_paid !== null && payload.amount_paid !== undefined && payload.amount_paid !== '' ? Number(payload.amount_paid) : null,
-      p_notes:            payload.notes || null,
+      p_notes:            encodedNotes,
       p_require_supplier: payload.require_supplier !== false,
     })
 
@@ -480,7 +500,7 @@ export const fuelApi = {
           total_amount: total,
           payment_mode: mode,
           amount_paid: mode === 'credit' ? Number(payload.amount_paid || 0) : total,
-          notes: payload.notes || null,
+          notes: encodedNotes,
         })
       }
       return err('Please run migration 004_smart_fuel_quick_entry.sql in Supabase SQL Editor to edit this fuel entry.')
@@ -555,8 +575,296 @@ export const fuelApi = {
     : supabase.from('fuel_supplier_payments').select('*').eq('supplier_id', sid).order('payment_date', { ascending: false }),
 }
 
+// ── Pipe Inventory Schema Capability Cache & Idempotency Guard ───────────────
+// Automatically adapts between:
+//   (A) Migrated Supabase DB (Migrations 005/006/008: atomic RPCs, pipe_stock_godown,
+//       client_request_id, txn_date, txn_ref, source_location/dest_location)
+//   (B) Base schema_final.sql DB (pipe_stock_master, pipe_stock_vehicle, base pipe_transactions)
+// Detected ONCE per session to avoid repeated 404/400 schema-cache round-trips.
+const _pipeSchemaCaps = {
+  rpcAvailable: null,    // null | true | false
+  godownTable: null,     // null | 'pipe_stock_godown' | 'pipe_stock_master'
+  txnExtendedCols: null, // null | true | false
+}
+const _pipeInFlightReqs = new Map()
+const _pipeCompletedReqs = new Map()
+
+function isMissingRpcError(error) {
+  if (!error) return false
+  const msg = String(error.message || '')
+  return error.code === '42883' || error.code === 'PGRST202' || /Could not find the function/i.test(msg)
+}
+
+function isMissingTableError(error, tableName) {
+  if (!error) return false
+  const msg = String(error.message || '')
+  return error.code === '42P01' || error.code === 'PGRST205' || msg.includes(tableName)
+}
+
+function isPipeTxnSchemaError(error) {
+  if (!error) return false
+  const msg = String(error.message || '')
+  return (
+    error.code === 'PGRST204' ||
+    error.code === '42703' ||
+    error.code === '23514' ||
+    /Could not find the .* column|schema cache|pipe_transactions_txn_type_check|txn_type/i.test(msg)
+  )
+}
+
+function normalizePipeWriteError(error) {
+  if (!error) return null
+  const msg = String(error.message || '')
+  if (error.code === '22P02' && /invalid input syntax for type integer/i.test(msg)) {
+    return {
+      ...error,
+      message: 'Enter a whole number quantity (e.g. 10, 25). Run migration 008_pipe_inventory_complete_fix.sql in Supabase to enable decimals.',
+    }
+  }
+  return error
+}
+
+// Deterministic valid RFC-4122 UUID from any string seed (safe for PostgreSQL UUID columns)
+function deterministicUuid(seed) {
+  const str = String(seed || '')
+  const hexParts = []
+  let h1 = 0x811c9dc5
+  let h2 = 0x01000193
+  let h3 = 0xdeadbeef
+  let h4 = 0xcafebabe
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i)
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0
+    h3 = Math.imul(h3 ^ (c * 31 + i), 0xc2b2ae35) >>> 0
+    h4 = Math.imul(h4 ^ ((c << 3) ^ i), 0x27d4eb2f) >>> 0
+  }
+  hexParts.push(
+    h1.toString(16).padStart(8, '0'),
+    h2.toString(16).padStart(8, '0'),
+    h3.toString(16).padStart(8, '0'),
+    h4.toString(16).padStart(8, '0')
+  )
+  const raw = hexParts.join('')
+  return `${raw.slice(0, 8)}-${raw.slice(8, 12)}-4${raw.slice(13, 16)}-8${raw.slice(17, 20)}-${raw.slice(20, 32)}`
+}
+
+async function withPipeRequestDedup(clientRequestId, work) {
+  if (!clientRequestId) return work()
+  const completed = _pipeCompletedReqs.get(clientRequestId)
+  if (completed) {
+    return { data: { ...completed, duplicate: true }, error: null }
+  }
+  const inFlight = _pipeInFlightReqs.get(clientRequestId)
+  if (inFlight) return inFlight
+
+  const promise = (async () => {
+    try {
+      const res = await work()
+      if (res && !res.error && res.data) {
+        if (_pipeCompletedReqs.size >= 200) {
+          const oldestKey = _pipeCompletedReqs.keys().next().value
+          _pipeCompletedReqs.delete(oldestKey)
+        }
+        _pipeCompletedReqs.set(clientRequestId, res.data)
+      }
+      return res
+    } finally {
+      _pipeInFlightReqs.delete(clientRequestId)
+    }
+  })()
+  _pipeInFlightReqs.set(clientRequestId, promise)
+  return promise
+}
+
+async function resolveGodownTable() {
+  if (_pipeSchemaCaps.godownTable) return _pipeSchemaCaps.godownTable
+  const probe = await supabase.from('pipe_stock_godown').select('id').limit(1)
+  if (!probe.error) {
+    _pipeSchemaCaps.godownTable = 'pipe_stock_godown'
+    return 'pipe_stock_godown'
+  }
+  if (isMissingTableError(probe.error, 'pipe_stock_godown')) {
+    _pipeSchemaCaps.godownTable = 'pipe_stock_master'
+    return 'pipe_stock_master'
+  }
+  return 'pipe_stock_master'
+}
+
+function getGodownQtyCol(table) {
+  return table === 'pipe_stock_godown' ? 'current_qty' : 'total_qty'
+}
+
+async function readLocationStockRow(isGodown, vehicleId, pipeTypeId) {
+  if (isGodown) {
+    const table = await resolveGodownTable()
+    const qtyCol = getGodownQtyCol(table)
+    const res = await supabase.from(table).select(`id, ${qtyCol}`).eq('pipe_type_id', pipeTypeId).maybeSingle()
+    if (res.error) return { error: res.error }
+    return {
+      table,
+      qtyCol,
+      row: res.data || null,
+      rawQty: res.data ? res.data[qtyCol] : null,
+      qty: Number(res.data?.[qtyCol] ?? 0),
+      error: null,
+    }
+  }
+  const res = await supabase
+    .from('pipe_stock_vehicle')
+    .select('id, current_qty')
+    .eq('vehicle_id', vehicleId)
+    .eq('pipe_type_id', pipeTypeId)
+    .maybeSingle()
+  if (res.error) return { error: res.error }
+  return {
+    table: 'pipe_stock_vehicle',
+    qtyCol: 'current_qty',
+    row: res.data || null,
+    rawQty: res.data ? res.data.current_qty : null,
+    qty: Number(res.data?.current_qty ?? 0),
+    error: null,
+  }
+}
+
+async function writeLocationStockRow({ isGodown, vehicleId, pipeTypeId, state, nextQty, nowIso }) {
+  const { table, qtyCol, row, rawQty } = state
+  if (row) {
+    const upd = await supabase
+      .from(table)
+      .update({ [qtyCol]: nextQty, updated_at: nowIso })
+      .eq('id', row.id)
+      .eq(qtyCol, rawQty)
+      .select(`id, ${qtyCol}`)
+    if (upd.error) return { error: normalizePipeWriteError(upd.error) }
+    if (!upd.data?.length) return { error: { message: 'Stock was modified concurrently. Please try again.' } }
+    return { rowId: row.id, created: false, error: null }
+  }
+  const insertPayload = isGodown
+    ? { pipe_type_id: pipeTypeId, [qtyCol]: nextQty, updated_at: nowIso }
+    : { vehicle_id: vehicleId, pipe_type_id: pipeTypeId, [qtyCol]: nextQty, updated_at: nowIso }
+  const ins = await supabase.from(table).insert(insertPayload).select(`id, ${qtyCol}`)
+  if (ins.error) return { error: normalizePipeWriteError(ins.error) }
+  return { rowId: ins.data?.[0]?.id || null, created: true, error: null }
+}
+
+async function rollbackLocationStockRow({ state, writeRes }) {
+  if (!state || !writeRes?.rowId) return
+  const { table, qtyCol, row, qty } = state
+  const restoreQty = row ? qty : 0
+  try {
+    await supabase
+      .from(table)
+      .update({ [qtyCol]: restoreQty, updated_at: new Date().toISOString() })
+      .eq('id', writeRes.rowId)
+  } catch {}
+}
+
+function mapLegacyPipeTxnType(txnType) {
+  if (txnType === 'stock_added') return 'purchase'
+  if (txnType === 'stock_reduced') return 'adjustment'
+  return txnType
+}
+
+function buildLegacyPipeTxnRow(e) {
+  const row = {
+    pipe_type_id:      e.pipe_type_id,
+    txn_type:          mapLegacyPipeTxnType(e.txn_type),
+    quantity:          e.quantity,
+    source_vehicle_id: e.source_vehicle_id ?? null,
+    dest_vehicle_id:   e.dest_vehicle_id ?? null,
+    reference_note:    e.reference_note ?? null,
+    created_by:        e.created_by ?? null,
+  }
+  if (e.txn_date && e.txn_date !== todayLocalISO()) {
+    row.created_at = `${e.txn_date}T12:00:00.000Z`
+  }
+  return row
+}
+
+function buildExtendedPipeTxnRow(e, includeLocationCols) {
+  const row = {
+    pipe_type_id:      e.pipe_type_id,
+    txn_type:          e.txn_type,
+    quantity:          e.quantity,
+    txn_date:          e.txn_date,
+    source_vehicle_id: e.source_vehicle_id ?? null,
+    dest_vehicle_id:   e.dest_vehicle_id ?? null,
+    reference_note:    e.reference_note ?? null,
+    txn_ref:           e.txn_ref ?? null,
+    client_request_id: e.client_request_id ?? null,
+    created_by:        e.created_by ?? null,
+  }
+  if (includeLocationCols) {
+    row.source_location = e.source_location ?? null
+    row.dest_location   = e.dest_location ?? null
+  }
+  return row
+}
+
+async function checkPipeDbDuplicate(clientRequestId, txnType) {
+  if (!clientRequestId || _pipeSchemaCaps.txnExtendedCols === false) return null
+  const dup = await supabase
+    .from('pipe_transactions')
+    .select('id, txn_ref')
+    .eq('client_request_id', clientRequestId)
+    .eq('txn_type', txnType)
+    .limit(1)
+  if (dup.error) {
+    if (isPipeTxnSchemaError(dup.error)) {
+      _pipeSchemaCaps.txnExtendedCols = false
+    }
+    return null
+  }
+  _pipeSchemaCaps.txnExtendedCols = true
+  return dup.data?.[0] || null
+}
+
+async function insertPipeTransactionsSafe(entries) {
+  const list = Array.isArray(entries) ? entries : [entries]
+  if (_pipeSchemaCaps.txnExtendedCols !== false) {
+    const includeLocCols = _pipeSchemaCaps.godownTable === 'pipe_stock_godown'
+    const extPayload = list.map(e => buildExtendedPipeTxnRow(e, includeLocCols))
+    const extRes = await supabase
+      .from('pipe_transactions')
+      .insert(list.length === 1 ? extPayload[0] : extPayload)
+      .select('id, pipe_type_id, txn_type, quantity, source_vehicle_id, dest_vehicle_id, reference_note, created_at')
+    if (!extRes.error) {
+      _pipeSchemaCaps.txnExtendedCols = true
+      const rows = Array.isArray(extRes.data) ? extRes.data : (extRes.data ? [extRes.data] : [])
+      return { data: rows, error: null }
+    }
+    if (!isPipeTxnSchemaError(extRes.error)) {
+      return { data: null, error: normalizePipeWriteError(extRes.error) }
+    }
+    _pipeSchemaCaps.txnExtendedCols = false
+  }
+
+  // Schema-safe base pipe_transactions insert (100% compatible with original schema_final.sql)
+  const legacyPayload = list.map(buildLegacyPipeTxnRow)
+  const legRes = await supabase
+    .from('pipe_transactions')
+    .insert(list.length === 1 ? legacyPayload[0] : legacyPayload)
+    .select('id, pipe_type_id, txn_type, quantity, source_vehicle_id, dest_vehicle_id, reference_note, created_at')
+  if (legRes.error) {
+    return { data: null, error: normalizePipeWriteError(legRes.error) }
+  }
+  const rows = Array.isArray(legRes.data) ? legRes.data : (legRes.data ? [legRes.data] : [])
+  return { data: rows, error: null }
+}
+
 // ── Inventory ──────────────────────────────────────────────
 export const inventoryApi = {
+  _resetSchemaCaps: () => {
+    _pipeSchemaCaps.rpcAvailable = null
+    _pipeSchemaCaps.godownTable = null
+    _pipeSchemaCaps.txnExtendedCols = null
+    _pipeInFlightReqs.clear()
+    _pipeCompletedReqs.clear()
+  },
+
+  _getSchemaCaps: () => ({ ..._pipeSchemaCaps }),
+
   getCategories: () => DEMO_MODE
     ? ok(store.pipeCategories.filter(c => c.is_active))
     : supabase.from('pipe_categories').select('*').eq('is_active', true).order('name'),
@@ -577,6 +885,28 @@ export const inventoryApi = {
     ? ok(store.vehicleStock)
     : supabase.from('pipe_stock_vehicle').select('*, pipe_types(name, size, unit), vehicles(name, reg_number)'),
 
+  getGodownStock: async () => {
+    if (DEMO_MODE) return ok([])
+    if (_pipeSchemaCaps.godownTable !== 'pipe_stock_master') {
+      const res = await supabase.from('pipe_stock_godown').select('*, pipe_types(name, size)')
+      if (!res.error) {
+        _pipeSchemaCaps.godownTable = 'pipe_stock_godown'
+        return { data: res.data || [], error: null }
+      }
+      if (!isMissingTableError(res.error, 'pipe_stock_godown')) return res
+      _pipeSchemaCaps.godownTable = 'pipe_stock_master'
+    }
+
+    // Live-DB fallback: reuse existing central warehouse table `pipe_stock_master`
+    const fb = await supabase.from('pipe_stock_master').select('*, pipe_types(name, size)')
+    if (fb.error) return fb
+    const mapped = (fb.data || []).map(row => ({
+      ...row,
+      current_qty: Number(row.total_qty ?? 0),
+    }))
+    return { data: mapped, error: null }
+  },
+
   getTransactions: (filters = {}) => {
     if (DEMO_MODE) {
       let data = [...store.pipeTransactions]
@@ -585,7 +915,7 @@ export const inventoryApi = {
       return ok(data.sort((a, b) => new Date(b.created_at) - new Date(a.created_at)))
     }
     let q = supabase.from('pipe_transactions')
-      .select('*, pipe_types(name, size), vehicles!pipe_transactions_source_vehicle_id_fkey(name), dest:vehicles!pipe_transactions_dest_vehicle_id_fkey(name)')
+      .select('*, pipe_types(name, size, unit), vehicles!pipe_transactions_source_vehicle_id_fkey(name, reg_number), dest:vehicles!pipe_transactions_dest_vehicle_id_fkey(name, reg_number)')
       .order('created_at', { ascending: false })
     if (filters.pipe_type_id) q = q.eq('pipe_type_id', filters.pipe_type_id)
     if (filters.vehicle_id)   q = q.or(`source_vehicle_id.eq.${filters.vehicle_id},dest_vehicle_id.eq.${filters.vehicle_id}`)
@@ -601,102 +931,512 @@ export const inventoryApi = {
     return supabase.from('pipe_categories').insert(data).select().single()
   },
 
-  createPipeType: (data) => {
+  createPipeType: (data, existingPipeTypes = []) => {
+    const valErr = validateNewPipeType(data, existingPipeTypes)
+    if (valErr) return err(valErr)
+    const payload = {
+      ...data,
+      name: String(data.name).trim(),
+      is_active: true,
+    }
     if (DEMO_MODE) {
-      const cat = store.pipeCategories.find(c => c.id === data.category_id)
-      const rec = { ...data, id: 'pt_new_' + Date.now(), is_active: true, pipe_categories: cat ? { name: cat.name } : null }
+      const cat = store.pipeCategories.find(c => c.id === payload.category_id)
+      const rec = { ...payload, id: 'pt_new_' + Date.now(), pipe_categories: cat ? { name: cat.name } : null }
       store.pipeTypes.push(rec)
-      // Also add a stock master entry with 0 stock
-      const smRec = { id: 'sm_new_' + Date.now(), pipe_type_id: rec.id, total_stock: 0, pipe_types: { name: rec.name, size: rec.size, unit: rec.unit, pipe_categories: cat ? { name: cat.name } : null } }
+      const smRec = { id: 'sm_new_' + Date.now(), pipe_type_id: rec.id, total_stock: 0, pipe_types: { name: rec.name, size: rec.size, pipe_categories: cat ? { name: cat.name } : null } }
       store.stockMaster.push(smRec)
       return ok(rec)
     }
-    return supabase.from('pipe_types').insert(data).select().single()
+    return supabase.from('pipe_types').insert(payload).select().single()
   },
 
-  // Record a stock purchase/addition
-  createStockEntry: (data) => {
-    if (DEMO_MODE) {
-      const { pipe_type_id, quantity, vehicle_id, notes } = data
-      const pipeType = store.pipeTypes.find(pt => pt.id === pipe_type_id)
-      const vehicle  = vehicle_id ? store.vehicles.find(v => v.id === vehicle_id) : null
-      const qty = Number(quantity) || 0
+  // Safely seed the 2 pipe categories + 5 predefined pipe types directly into Supabase
+  // using only base schema_final.sql columns (idempotent — skips any that already exist).
+  seedPredefinedPipeTypes: async () => {
+    // 1. Ensure PVC Pipe and MS Pipe categories exist
+    const { data: existingCats, error: catErr } = await supabase.from('pipe_categories').select('*')
+    if (catErr) return { data: null, error: catErr }
 
-      // Update stockMaster
-      const smIdx = store.stockMaster.findIndex(sm => sm.pipe_type_id === pipe_type_id)
-      if (smIdx >= 0) {
-        store.stockMaster[smIdx].total_stock = (store.stockMaster[smIdx].total_stock || 0) + qty
+    const catByName = new Map((existingCats || []).map(c => [String(c.name || '').trim().toLowerCase(), c]))
+    for (const catName of ['PVC Pipe', 'MS Pipe']) {
+      if (!catByName.has(catName.toLowerCase())) {
+        const { data: inserted, error: insErr } = await supabase
+          .from('pipe_categories')
+          .insert({ name: catName, description: `${catName} Borewell Casing`, is_active: true })
+          .select()
+          .single()
+        if (insErr) return { data: null, error: insErr }
+        catByName.set(catName.toLowerCase(), inserted)
+      }
+    }
+
+    // 2. Fetch all existing pipe_types to avoid duplicates
+    const { data: existingTypes, error: ptErr } = await supabase.from('pipe_types').select('*')
+    if (ptErr) return { data: null, error: ptErr }
+
+    const existingMap = new Map((existingTypes || []).map(pt => [normalizePipeName(pt.name), pt]))
+    let createdCount = 0
+
+    for (const def of PREDEFINED_PIPE_TYPES) {
+      const key = normalizePipeName(def.name)
+      const cat = catByName.get(def.category.toLowerCase())
+      const existing = existingMap.get(key)
+      if (!existing) {
+        const { error: insErr } = await supabase.from('pipe_types').insert({
+          category_id: cat.id,
+          name: def.name,
+          size: def.size,
+          is_active: true,
+        })
+        if (insErr) return { data: null, error: insErr }
+        createdCount++
+      } else if (existing.is_active === false) {
+        const { error: updErr } = await supabase
+          .from('pipe_types')
+          .update({ is_active: true })
+          .eq('id', existing.id)
+        if (updErr) return { data: null, error: updErr }
+        createdCount++
+      }
+    }
+
+    return { data: { seeded: createdCount }, error: null }
+  },
+
+  archivePipeTypeSafe: async (pipeTypeId) => {
+    if (!pipeTypeId) return err('Pipe type ID is required')
+    const { data, error } = await supabase.rpc('pipe_archive_type_safe', { p_pipe_type_id: pipeTypeId })
+    if (error) {
+      const msg = error.message || ''
+      if (msg.includes('Could not find the function') || error.code === '42883' || error.code === 'PGRST202') {
+        return err('Database migration 005_pipe_inventory_system.sql is required to archive pipe types safely.')
+      }
+      return { data: null, error }
+    }
+    return { data, error: null }
+  },
+
+  // Atomic, idempotent Add Stock to Godown OR Vehicle
+  // Uses Migration 006/008 RPC when installed; otherwise operates directly on live
+  // Supabase tables with cached schema-capability detection, optimistic locking,
+  // idempotency guard, and full rollback if transaction logging fails.
+  addStockSafe: async ({ location, vehicle_id, pipe_type_id, pipe_type_name, quantity, txn_date, notes, user_id, client_request_id }) => {
+    const locVal = location ?? vehicle_id
+    if (!locVal) return err('Please select a stock location')
+    if (!pipe_type_id) return err('Please select a pipe type')
+    if (pipe_type_name && isExcludedPipeType(pipe_type_name)) {
+      return err(`"${pipe_type_name}" is not a valid pipe inventory type`)
+    }
+    const qty = Number(Number(quantity).toFixed(2))
+    if (!Number.isFinite(qty) || qty <= 0) return err('Quantity must be greater than zero')
+
+    const isGodown = isGodownLocation(locVal)
+    const cleanDate  = txn_date || todayLocalISO()
+    const cleanNotes = notes ? String(notes).trim() : null
+
+    return withPipeRequestDedup(client_request_id, async () => {
+      if (_pipeSchemaCaps.rpcAvailable !== false) {
+        const { data, error } = await supabase.rpc('pipe_add_stock_location_safe', {
+          p_location_type:     isGodown ? 'godown' : 'vehicle',
+          p_vehicle_id:        isGodown ? null : locVal,
+          p_pipe_type_id:      pipe_type_id,
+          p_quantity:          qty,
+          p_txn_date:          cleanDate,
+          p_notes:             cleanNotes,
+          p_user_id:           user_id || null,
+          p_client_request_id: client_request_id || null,
+        })
+        if (!error) {
+          _pipeSchemaCaps.rpcAvailable = true
+          return { data, error: null }
+        }
+        if (!isMissingRpcError(error)) return { data: null, error: normalizePipeWriteError(error) }
+        _pipeSchemaCaps.rpcAvailable = false
       }
 
-      // Update vehicleStock if vehicle specified
-      if (vehicle_id) {
-        const vsIdx = store.vehicleStock.findIndex(vs => vs.vehicle_id === vehicle_id && vs.pipe_type_id === pipe_type_id)
-        if (vsIdx >= 0) {
-          store.vehicleStock[vsIdx].quantity = (store.vehicleStock[vsIdx].quantity || 0) + qty
-        } else {
-          store.vehicleStock.push({
-            id: 'vs_new_' + Date.now(), vehicle_id, pipe_type_id, quantity: qty,
-            pipe_types: pipeType ? { name: pipeType.name, size: pipeType.size, unit: pipeType.unit } : null,
-            vehicles:   vehicle  ? { name: vehicle.name,  reg_number: vehicle.reg_number }           : null,
-          })
+      // ── Live-DB fallback (schema-compatible + atomic rollback) ──
+      const dup = await checkPipeDbDuplicate(client_request_id, 'stock_added')
+      if (dup) {
+        return { data: { transaction_id: dup.id, txn_ref: dup.txn_ref, duplicate: true }, error: null }
+      }
+
+      const state = await readLocationStockRow(isGodown, isGodown ? null : locVal, pipe_type_id)
+      if (state.error) return { data: null, error: state.error }
+
+      const newQty = Number((state.qty + qty).toFixed(2))
+      const nowIso = new Date().toISOString()
+      const writeRes = await writeLocationStockRow({
+        isGodown,
+        vehicleId: isGodown ? null : locVal,
+        pipeTypeId: pipe_type_id,
+        state,
+        nextQty: newQty,
+        nowIso,
+      })
+      if (writeRes.error) return { data: null, error: writeRes.error }
+
+      const txnRef = `ADD-${cleanDate.replace(/-/g, '')}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`
+      const txRes = await insertPipeTransactionsSafe({
+        pipe_type_id,
+        txn_type:          'stock_added',
+        quantity:          qty,
+        txn_date:          cleanDate,
+        source_location:   null,
+        source_vehicle_id: null,
+        dest_location:     isGodown ? 'godown' : 'vehicle',
+        dest_vehicle_id:   isGodown ? null : locVal,
+        reference_note:    cleanNotes,
+        txn_ref:           txnRef,
+        client_request_id: client_request_id || null,
+        created_by:        user_id || null,
+      })
+
+      if (txRes.error) {
+        await rollbackLocationStockRow({ state, writeRes })
+        return { data: null, error: txRes.error }
+      }
+
+      return {
+        data: {
+          transaction_id: txRes.data?.[0]?.id || null,
+          transactions:   txRes.data || [],
+          txn_ref:        txnRef,
+          new_qty:        newQty,
+          duplicate:      false,
+        },
+        error: null,
+      }
+    })
+  },
+
+  // Atomic, idempotent Plus (+) / Minus (-) Stock Adjustment on Godown OR Vehicle
+  adjustStockSafe: async ({ location, vehicle_id, pipe_type_id, pipe_type_name, delta, reason, txn_date, user_id, client_request_id }) => {
+    const locVal = location ?? vehicle_id
+    if (!locVal) return err('Stock location is required')
+    if (!pipe_type_id) return err('Pipe type is required')
+    if (pipe_type_name && isExcludedPipeType(pipe_type_name)) {
+      return err(`"${pipe_type_name}" is not a valid pipe inventory type`)
+    }
+    const d = Number(Number(delta).toFixed(2))
+    if (!Number.isFinite(d) || d === 0) return err('Adjustment quantity must be non-zero')
+    if (d < 0 && !String(reason || '').trim()) return err('A reason is required when reducing stock')
+
+    const isGodown = isGodownLocation(locVal)
+    const cleanDate = txn_date || todayLocalISO()
+    const cleanRsn  = reason ? String(reason).trim() : null
+
+    return withPipeRequestDedup(client_request_id, async () => {
+      if (_pipeSchemaCaps.rpcAvailable !== false) {
+        const { data, error } = await supabase.rpc('pipe_adjust_stock_location_safe', {
+          p_location_type:     isGodown ? 'godown' : 'vehicle',
+          p_vehicle_id:        isGodown ? null : locVal,
+          p_pipe_type_id:      pipe_type_id,
+          p_delta:             d,
+          p_reason:            cleanRsn,
+          p_txn_date:          cleanDate,
+          p_user_id:           user_id || null,
+          p_client_request_id: client_request_id || null,
+        })
+        if (!error) {
+          _pipeSchemaCaps.rpcAvailable = true
+          return { data, error: null }
+        }
+        if (!isMissingRpcError(error)) return { data: null, error: normalizePipeWriteError(error) }
+        _pipeSchemaCaps.rpcAvailable = false
+      }
+
+      // ── Live-DB fallback (schema-compatible + atomic rollback) ──
+      const txnType = d > 0 ? 'stock_added' : 'stock_reduced'
+      const dup = await checkPipeDbDuplicate(client_request_id, txnType)
+      if (dup) {
+        return { data: { transaction_id: dup.id, txn_ref: dup.txn_ref, duplicate: true }, error: null }
+      }
+
+      const state = await readLocationStockRow(isGodown, isGodown ? null : locVal, pipe_type_id)
+      if (state.error) return { data: null, error: state.error }
+
+      const newQty = Number((state.qty + d).toFixed(2))
+      if (newQty < 0) {
+        return err(`Insufficient ${isGodown ? 'Godown ' : ''}stock. Available: ${state.qty}, Requested reduction: ${Math.abs(d)}`)
+      }
+
+      const nowIso = new Date().toISOString()
+      const writeRes = await writeLocationStockRow({
+        isGodown,
+        vehicleId: isGodown ? null : locVal,
+        pipeTypeId: pipe_type_id,
+        state,
+        nextQty: newQty,
+        nowIso,
+      })
+      if (writeRes.error) return { data: null, error: writeRes.error }
+
+      const txnRef = `${d > 0 ? 'ADJ+' : 'ADJ-'}${cleanDate.replace(/-/g, '')}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`
+      const txRes = await insertPipeTransactionsSafe({
+        pipe_type_id,
+        txn_type:          txnType,
+        quantity:          d,
+        txn_date:          cleanDate,
+        source_location:   d < 0 ? (isGodown ? 'godown' : 'vehicle') : null,
+        source_vehicle_id: d < 0 && !isGodown ? locVal : null,
+        dest_location:     d > 0 ? (isGodown ? 'godown' : 'vehicle') : null,
+        dest_vehicle_id:   d > 0 && !isGodown ? locVal : null,
+        reference_note:    cleanRsn,
+        txn_ref:           txnRef,
+        client_request_id: client_request_id || null,
+        created_by:        user_id || null,
+      })
+
+      if (txRes.error) {
+        await rollbackLocationStockRow({ state, writeRes })
+        return { data: null, error: txRes.error }
+      }
+
+      return {
+        data: {
+          transaction_id: txRes.data?.[0]?.id || null,
+          transactions:   txRes.data || [],
+          txn_ref:        txnRef,
+          new_qty:        newQty,
+          duplicate:      false,
+        },
+        error: null,
+      }
+    })
+  },
+
+  // Atomic, deadlock-safe, idempotent Transfer: Godown->Vehicle, Vehicle->Godown, Vehicle->Vehicle
+  transferPipesSafe: async ({ pipe_type_id, pipe_type_name, from_location, to_location, from_vehicle_id, to_vehicle_id, quantity, txn_date, notes, user_id, client_request_id }) => {
+    const fromVal = from_location ?? from_vehicle_id
+    const toVal   = to_location   ?? to_vehicle_id
+    if (!pipe_type_id) return err('Please select a pipe type')
+    if (pipe_type_name && isExcludedPipeType(pipe_type_name)) {
+      return err(`"${pipe_type_name}" is not a valid pipe inventory type`)
+    }
+    if (!fromVal || !toVal) return err('Both source and destination locations are required')
+    if (fromVal === toVal) return err('Source and destination locations must be different')
+    const qty = Number(Number(quantity).toFixed(2))
+    if (!Number.isFinite(qty) || qty <= 0) return err('Transfer quantity must be greater than zero')
+
+    const fromGodown = isGodownLocation(fromVal)
+    const toGodown   = isGodownLocation(toVal)
+    if (fromGodown && toGodown) return err('Source and destination locations must be different')
+    const cleanDate  = txn_date || todayLocalISO()
+    const cleanNotes = notes ? String(notes).trim() : null
+
+    return withPipeRequestDedup(client_request_id, async () => {
+      if (_pipeSchemaCaps.rpcAvailable !== false) {
+        const { data, error } = await supabase.rpc('pipe_transfer_location_safe', {
+          p_pipe_type_id:      pipe_type_id,
+          p_from_type:         fromGodown ? 'godown' : 'vehicle',
+          p_from_vehicle_id:   fromGodown ? null : fromVal,
+          p_to_type:           toGodown ? 'godown' : 'vehicle',
+          p_to_vehicle_id:     toGodown ? null : toVal,
+          p_quantity:          qty,
+          p_txn_date:          cleanDate,
+          p_notes:             cleanNotes,
+          p_user_id:           user_id || null,
+          p_client_request_id: client_request_id || null,
+        })
+        if (!error) {
+          _pipeSchemaCaps.rpcAvailable = true
+          return { data, error: null }
+        }
+        if (!isMissingRpcError(error)) return { data: null, error: normalizePipeWriteError(error) }
+        _pipeSchemaCaps.rpcAvailable = false
+      }
+
+      // ── Live-DB fallback: parallel read + optimistic lock + full compensating rollback ──
+      const dup = await checkPipeDbDuplicate(client_request_id, 'transfer_out')
+      if (dup) {
+        return { data: { txn_ref: dup.txn_ref, duplicate: true }, error: null }
+      }
+
+      // 1. Read source & destination balances in parallel (saves 1 full round-trip)
+      const [srcState, dstState] = await Promise.all([
+        readLocationStockRow(fromGodown, fromGodown ? null : fromVal, pipe_type_id),
+        readLocationStockRow(toGodown, toGodown ? null : toVal, pipe_type_id),
+      ])
+      if (srcState.error) return { data: null, error: srcState.error }
+      if (dstState.error) return { data: null, error: dstState.error }
+
+      if (!srcState.row || srcState.qty < qty) {
+        return err(`Insufficient stock in ${fromGodown ? 'Godown' : 'source vehicle'}. Available: ${srcState.qty}, Requested: ${qty}`)
+      }
+
+      const srcNext = Number((srcState.qty - qty).toFixed(2))
+      const dstNext = Number((dstState.qty + qty).toFixed(2))
+      const nowIso = new Date().toISOString()
+
+      // 2. Deduct from source with optimistic concurrency guard
+      const srcWrite = await writeLocationStockRow({
+        isGodown: fromGodown,
+        vehicleId: fromGodown ? null : fromVal,
+        pipeTypeId: pipe_type_id,
+        state: srcState,
+        nextQty: srcNext,
+        nowIso,
+      })
+      if (srcWrite.error) return { data: null, error: srcWrite.error }
+
+      // 3. Add to destination; roll back source on any error
+      const dstWrite = await writeLocationStockRow({
+        isGodown: toGodown,
+        vehicleId: toGodown ? null : toVal,
+        pipeTypeId: pipe_type_id,
+        state: dstState,
+        nextQty: dstNext,
+        nowIso,
+      })
+      if (dstWrite.error) {
+        await rollbackLocationStockRow({ state: srcState, writeRes: srcWrite })
+        return { data: null, error: dstWrite.error }
+      }
+
+      // 4. Record paired transfer_out & transfer_in transactions; roll back BOTH on failure
+      const txnRef = `TRF-${cleanDate.replace(/-/g, '')}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`
+      const txRes = await insertPipeTransactionsSafe([
+        {
+          pipe_type_id,
+          txn_type:          'transfer_out',
+          quantity:          -qty,
+          txn_date:          cleanDate,
+          source_location:   fromGodown ? 'godown' : 'vehicle',
+          source_vehicle_id: fromGodown ? null : fromVal,
+          dest_location:     toGodown ? 'godown' : 'vehicle',
+          dest_vehicle_id:   toGodown ? null : toVal,
+          reference_note:    cleanNotes,
+          txn_ref:           txnRef,
+          client_request_id: client_request_id || null,
+          created_by:        user_id || null,
+        },
+        {
+          pipe_type_id,
+          txn_type:          'transfer_in',
+          quantity:          qty,
+          txn_date:          cleanDate,
+          source_location:   fromGodown ? 'godown' : 'vehicle',
+          source_vehicle_id: fromGodown ? null : fromVal,
+          dest_location:     toGodown ? 'godown' : 'vehicle',
+          dest_vehicle_id:   toGodown ? null : toVal,
+          reference_note:    cleanNotes,
+          txn_ref:           txnRef,
+          client_request_id: client_request_id || null,
+          created_by:        user_id || null,
+        },
+      ])
+
+      if (txRes.error) {
+        await Promise.all([
+          rollbackLocationStockRow({ state: srcState, writeRes: srcWrite }),
+          rollbackLocationStockRow({ state: dstState, writeRes: dstWrite }),
+        ])
+        return { data: null, error: txRes.error }
+      }
+
+      return {
+        data: {
+          txn_ref:      txnRef,
+          from_qty:     srcNext,
+          to_qty:       dstNext,
+          transactions: txRes.data || [],
+          duplicate:    false,
+        },
+        error: null,
+      }
+    })
+  },
+
+  /**
+   * Idempotently deduct pipes billed on an invoice from the assigned vehicle's pipe stock,
+   * and log best-effort `job_pipe_usage` rows for the job detail view.
+   * Never drives stock negative; reports exact per-item outcome.
+   */
+  deductVehiclePipesForInvoice: async ({ vehicle_id, job_id, invoice_id, invoice_number, txn_date, items = [], user_id = null }) => {
+    if (!vehicle_id || !invoice_id || !Array.isArray(items) || items.length === 0) {
+      return { deducted: [], skipped: [], errors: [] }
+    }
+    const cleanDate = txn_date || todayLocalISO()
+    const deducted = []
+    const skipped  = []
+    const errors   = []
+
+    for (const item of items) {
+      const qty = Number(Number(item.quantity).toFixed(2))
+      if (!item.pipe_type_id || !Number.isFinite(qty) || qty <= 0) {
+        skipped.push(item)
+        continue
+      }
+
+      const clientReqId = deterministicUuid(`inv_pipe_${invoice_id}_${item.pipe_type_id}`)
+      const reason = `Used on Invoice ${invoice_number || invoice_id}`
+
+      // Cross-reload DB idempotency even when `client_request_id` column is absent
+      const existingNoteCheck = await supabase
+        .from('pipe_transactions')
+        .select('id')
+        .eq('pipe_type_id', item.pipe_type_id)
+        .eq('source_vehicle_id', vehicle_id)
+        .eq('reference_note', reason)
+        .limit(1)
+      if (!existingNoteCheck.error && existingNoteCheck.data?.length) {
+        deducted.push({ pipe_type_id: item.pipe_type_id, pipe_type_name: item.pipe_type_name, quantity: qty, duplicate: true })
+        continue
+      }
+
+      const res = await inventoryApi.adjustStockSafe({
+        location:          vehicle_id,
+        pipe_type_id:      item.pipe_type_id,
+        pipe_type_name:    item.pipe_type_name,
+        delta:             -qty,
+        reason,
+        txn_date:          cleanDate,
+        user_id,
+        client_request_id: clientReqId,
+      })
+
+      if (res?.error) {
+        errors.push({ pipe_type_name: item.pipe_type_name, message: res.error.message || 'Deduction failed' })
+      } else {
+        deducted.push({ pipe_type_id: item.pipe_type_id, pipe_type_name: item.pipe_type_name, quantity: qty, duplicate: Boolean(res?.data?.duplicate) })
+        if (job_id && !res?.data?.duplicate) {
+          try {
+            await supabase.from('job_pipe_usage').insert({
+              job_id,
+              vehicle_id,
+              pipe_type_id: item.pipe_type_id,
+              quantity_used: qty,
+            })
+          } catch {}
         }
       }
-
-      // Add transaction record
-      const tx = {
-        id: 'tx_new_' + Date.now(), pipe_type_id, transaction_type: 'purchase', quantity: qty,
-        source_vehicle_id: null, dest_vehicle_id: vehicle_id || null, notes: notes || '',
-        created_at: new Date().toISOString(),
-        pipe_types: pipeType ? { name: pipeType.name, size: pipeType.size } : null,
-        vehicles:   vehicle  ? { name: vehicle.name } : null,
-        dest: null,
-      }
-      store.pipeTransactions.push(tx)
-      return ok(tx)
     }
-    return supabase.rpc('add_stock', data)
+
+    return { deducted, skipped, errors }
   },
 
-  transferPipes: (fromVehicle, toVehicle, pipeTypeId, qty, userId, notes) => {
-    if (DEMO_MODE) {
-      const quantity = Number(qty) || 0
-      const pipeType = store.pipeTypes.find(pt => pt.id === pipeTypeId)
-      const fromV = fromVehicle ? store.vehicles.find(v => v.id === fromVehicle) : null
-      const toV   = toVehicle   ? store.vehicles.find(v => v.id === toVehicle)   : null
+  // Legacy wrappers preserved for backward compatibility
+  createStockEntry: (data) => inventoryApi.addStockSafe({
+    vehicle_id: data.vehicle_id,
+    pipe_type_id: data.pipe_type_id,
+    quantity: data.quantity,
+    txn_date: data.txn_date,
+    notes: data.notes,
+    user_id: data.userId || data.user_id,
+    client_request_id: data.client_request_id,
+  }),
 
-      // Deduct from source
-      if (fromVehicle) {
-        const srcIdx = store.vehicleStock.findIndex(vs => vs.vehicle_id === fromVehicle && vs.pipe_type_id === pipeTypeId)
-        if (srcIdx >= 0) store.vehicleStock[srcIdx].quantity = Math.max(0, store.vehicleStock[srcIdx].quantity - quantity)
-      }
-      // Add to destination
-      if (toVehicle) {
-        const dstIdx = store.vehicleStock.findIndex(vs => vs.vehicle_id === toVehicle && vs.pipe_type_id === pipeTypeId)
-        if (dstIdx >= 0) {
-          store.vehicleStock[dstIdx].quantity = (store.vehicleStock[dstIdx].quantity || 0) + quantity
-        } else {
-          store.vehicleStock.push({
-            id: 'vs_new_' + Date.now(), vehicle_id: toVehicle, pipe_type_id: pipeTypeId, quantity,
-            pipe_types: pipeType ? { name: pipeType.name, size: pipeType.size, unit: pipeType.unit } : null,
-            vehicles:   toV      ? { name: toV.name, reg_number: toV.reg_number }                    : null,
-          })
-        }
-      }
-
-      // Record transaction
-      const tx = {
-        id: 'tx_new_' + Date.now(), pipe_type_id: pipeTypeId, transaction_type: 'transfer', quantity,
-        source_vehicle_id: fromVehicle, dest_vehicle_id: toVehicle, notes: notes || '',
-        created_at: new Date().toISOString(),
-        pipe_types: pipeType ? { name: pipeType.name, size: pipeType.size } : null,
-        vehicles:   fromV    ? { name: fromV.name } : null,
-        dest:       toV      ? { name: toV.name }   : null,
-      }
-      store.pipeTransactions.push(tx)
-      return ok({ success: true })
-    }
-    return supabase.rpc('transfer_pipes', { p_pipe_type_id: pipeTypeId, p_from_vehicle_id: fromVehicle, p_to_vehicle_id: toVehicle, p_quantity: qty, p_user_id: userId, p_notes: notes })
-  },
+  transferPipes: (fromVehicle, toVehicle, pipeTypeId, qty, userId, notes, txnDate, clientRequestId) =>
+    inventoryApi.transferPipesSafe({
+      pipe_type_id: pipeTypeId,
+      from_vehicle_id: fromVehicle,
+      to_vehicle_id: toVehicle,
+      quantity: qty,
+      txn_date: txnDate,
+      notes,
+      user_id: userId,
+      client_request_id: clientRequestId,
+    }),
 }
 
 // ── Invoices ───────────────────────────────────────────────
@@ -895,13 +1635,52 @@ export const paymentsApi = {
   getByCustomer: (cid) => DEMO_MODE
     ? ok(store.payments.filter(p => p.customer_id === cid).sort((a, b) => new Date(b.payment_date) - new Date(a.payment_date)))
     : supabase.from('payments').select('*, invoices(invoice_number)').eq('customer_id', cid).order('payment_date', { ascending: false }),
+
+  update: async (id, data) => {
+    if (!id) throw new Error('Payment ID is required')
+    const amt = Number(data.amount)
+    if (!Number.isFinite(amt) || amt <= 0) throw new Error('Payment amount must be greater than zero')
+    const payload = {
+      payment_date: data.payment_date,
+      amount:       amt,
+      payment_mode: data.payment_mode || 'cash',
+      reference_no: data.reference_no || null,
+      notes:        data.notes        || null,
+    }
+    if ('invoice_id' in data) {
+      payload.invoice_id   = data.invoice_id || null
+      payload.payment_type = data.invoice_id ? 'regular' : 'advance'
+    }
+    const { data: updated, error } = await supabase
+      .from('payments')
+      .update(payload)
+      .eq('id', id)
+      .select()
+      .single()
+    if (error) throw new Error(error.message || 'Failed to update payment')
+    return { data: updated, error: null }
+  },
+
+  delete: async (id) => {
+    if (!id) throw new Error('Payment ID is required')
+    const { data, error } = await supabase
+      .from('payments')
+      .delete()
+      .eq('id', id)
+      .select('id')
+    if (error) throw new Error(error.message || 'Failed to delete payment')
+    if (!data || data.length === 0) {
+      throw new Error('Delete blocked by Supabase RLS policy. Run supabase/migrations/007_quick_wins_rls_and_fuel_type.sql in Supabase SQL Editor once to enable deleting payments.')
+    }
+    return { data: data[0], error: null }
+  },
 }
 
 // ── Expenses ───────────────────────────────────────────────
 export const expensesApi = {
-  getAll: (filters = {}) => {
+  getAll: async (filters = {}) => {
     if (DEMO_MODE) {
-      let data = [...store.expenses]
+      let data = store.expenses.filter(e => !isDeletedExpense(e.description))
       if (filters.vehicle_id) data = data.filter(e => e.vehicle_id === filters.vehicle_id)
       data = filterByDate(data, 'expense_date', filters.from, filters.to)
       return ok(data.sort((a, b) => new Date(b.expense_date) - new Date(a.expense_date)))
@@ -912,7 +1691,12 @@ export const expensesApi = {
     if (filters.vehicle_id) q = q.eq('vehicle_id', filters.vehicle_id)
     if (filters.from)       q = q.gte('expense_date', filters.from)
     if (filters.to)         q = q.lte('expense_date', filters.to)
-    return q
+    const res = await q
+    if (res.error) return res
+    return {
+      ...res,
+      data: (res.data || []).filter(e => !isDeletedExpense(e.description)),
+    }
   },
 
   create: (data) => {
@@ -936,7 +1720,72 @@ export const expensesApi = {
       store.expenses.push(rec)
       return ok(rec)
     }
-    return supabase.from('expenses').insert(data).select().single()
+    return supabase.from('expenses').insert(data).select().single().then(r => {
+      if (r.error) throw new Error(r.error.message || 'Failed to add expense')
+      return r
+    })
+  },
+
+  update: async (id, data) => {
+    if (!id) throw new Error('Expense ID is required')
+    const amt = Number(data.amount)
+    if (!Number.isFinite(amt) || amt <= 0) throw new Error('Amount must be greater than zero')
+    const payload = {
+      vehicle_id:   data.vehicle_id   || null,
+      category_id:  data.category_id  || null,
+      expense_date: data.expense_date,
+      amount:       amt,
+      description:  data.description  || null,
+      payment_mode: data.payment_mode || 'cash',
+    }
+    const { data: updated, error } = await supabase
+      .from('expenses')
+      .update(payload)
+      .eq('id', id)
+      .select()
+      .single()
+    if (error) throw new Error(error.message || 'Failed to update expense')
+    return { data: updated, error: null }
+  },
+
+  delete: async (id) => {
+    if (!id) throw new Error('Expense ID is required')
+    // 1. Try hard DELETE first (works immediately once DELETE RLS policy exists)
+    const { data, error } = await supabase
+      .from('expenses')
+      .delete()
+      .eq('id', id)
+      .select('id')
+    if (!error && data && data.length > 0) {
+      return { data: data[0], error: null }
+    }
+    if (error && error.code !== '42501') {
+      throw new Error(error.message || 'Failed to delete expense')
+    }
+
+    // 2. Fallback: live DB has UPDATE RLS policy enabled even without DELETE RLS.
+    //    Safely soft-delete by clearing vehicle_id (so vw_vehicle_summary drops it too)
+    //    and prefixing description with [DELETED], excluded from every screen & calculation.
+    const { data: existing } = await supabase
+      .from('expenses')
+      .select('description')
+      .eq('id', id)
+      .maybeSingle()
+    const baseDesc = String(existing?.description || '').replace(/^\[DELETED\]\s*/i, '').trim()
+    const { data: soft, error: softErr } = await supabase
+      .from('expenses')
+      .update({
+        vehicle_id:  null,
+        category_id: null,
+        description: baseDesc ? `${DELETED_MARKER} ${baseDesc}` : DELETED_MARKER,
+      })
+      .eq('id', id)
+      .select('id')
+    if (softErr) throw new Error(softErr.message || 'Failed to delete expense')
+    if (!soft || soft.length === 0) {
+      throw new Error('Expense not found or could not be deleted.')
+    }
+    return { data: soft[0], error: null, softDeleted: true }
   },
 
   getCategories: () => DEMO_MODE
@@ -973,7 +1822,7 @@ export const dashboardApi = {
     let totalOtherExpense = 0
     if (expenses.data) {
       expenses.data.forEach(e => {
-        if (isIncomeMarkerExpense(e.description)) return   // income rows are not expenses
+        if (isDeletedExpense(e.description) || isIncomeMarkerExpense(e.description)) return
         const catName = (e.expense_categories?.name || '').toLowerCase()
         if (catName.includes('labour') || catName.includes('labor') || catName.includes('wage')) {
           totalLaborExpense += Number(e.amount || 0)
@@ -1011,6 +1860,65 @@ export const dashboardApi = {
   getPendingInvoices: () => DEMO_MODE
     ? ok(store.invoices.filter(i => i.status !== 'paid').slice(0, 10))
     : supabase.from('vw_invoice_summary').select('*').neq('status', 'paid').order('invoice_date', { ascending: false }).limit(10),
+
+  /**
+   * Fetch consolidated multi-vehicle accounting data for Dashboard
+   * "Overall Accounting" and "Vehicle-wise Summary" tabs in one parallel batch.
+   */
+  getOverallAccountingData: async () => {
+    if (DEMO_MODE) {
+      const enrichedInvoices = (store.invoices || []).map(inv => ({
+        ...inv,
+        ...calcCommission(inv),
+      }))
+      return ok({
+        vehicles:    store.vehicles    || [],
+        invoices:    enrichedInvoices,
+        fuelEntries: store.fuelEntries || [],
+        expenses:    store.expenses    || [],
+        payments:    store.payments    || [],
+      })
+    }
+
+    const [vehRes, invRes, fuelRes, expRes, payRes] = await Promise.all([
+      supabase
+        .from('vehicles')
+        .select('id, name, reg_number, is_active')
+        .order('name'),
+      supabase
+        .from('invoices')
+        .select('*, customers(name, village, mobile), vehicles(id, name, reg_number), borewell_jobs(job_number, location, job_date, vehicle_id), invoice_charges(*)')
+        .order('invoice_date', { ascending: false }),
+      supabase
+        .from('fuel_entries')
+        .select('*, vehicles(id, name, reg_number), fuel_suppliers(name)')
+        .order('entry_date', { ascending: false }),
+      supabase
+        .from('expenses')
+        .select('*, vehicles(id, name, reg_number), expense_categories(name)')
+        .order('expense_date', { ascending: false }),
+      supabase
+        .from('payments')
+        .select('id, invoice_id, customer_id, payment_date, amount, payment_mode, payment_type, created_at')
+        .order('payment_date', { ascending: false }),
+    ])
+
+    const firstError = vehRes.error || invRes.error || fuelRes.error || expRes.error || payRes.error
+    if (firstError) return { data: null, error: firstError }
+
+    const enrichedInvoices = (invRes.data || []).map(inv => ({
+      ...inv,
+      ...calcCommission(inv),
+    }))
+
+    return ok({
+      vehicles:    vehRes.data  || [],
+      invoices:    enrichedInvoices,
+      fuelEntries: fuelRes.data || [],
+      expenses:    (expRes.data || []).filter(e => !isDeletedExpense(e.description)),
+      payments:    payRes.data  || [],
+    })
+  },
 }
 
 // ── Vehicle Accounting ────────────────────────────────────
@@ -1179,6 +2087,7 @@ export const dailyLedgerApi = {
     }
 
     for (const e of (expenses || [])) {
+      if (isDeletedExpense(e.description)) continue
       const isIncome = isIncomeMarkerExpense(e.description)
       const cleanDesc = String(e.description || '').replace(/^\[[^\]]*\]\s*/, '')
       rows.push({
@@ -1335,6 +2244,7 @@ export const dailyLedgerApi = {
         quantity_litres:   entry.quantity_litres,
         rate_per_litre:    entry.rate_per_litre,
         amount_paid:       entry.amount_paid,
+        fuel_type:         entry.fuel_type || null,
         notes:             description || null,
         client_request_id: entry.client_request_id || null,
         require_supplier:  true,
