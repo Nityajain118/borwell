@@ -1,0 +1,42 @@
+name: Security & Build CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-security-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies cleanly
+        run: npm ci
+
+      - name: Verify no privileged secrets or dev backdoors in source
+        run: |
+          if grep -rnE "sb_secret_|SUPABASE_SERVICE_ROLE_KEY\s*=|BorwellDev@|/dev-9k4p" src/; then
+            echo "ERROR: Prohibited secret or backdoor reference detected in src/"
+            exit 1
+          fi
+
+      - name: Production Vite build
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || 'https://placeholder.supabase.co' }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || 'sb_publishable_ci_placeholder' }}
+        run: npm run build
+
+      - name: Audit production dependencies (Critical threshold)
+        run: npm audit --omit=dev --audit-level=critical

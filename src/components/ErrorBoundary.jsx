@@ -30,7 +30,9 @@ export default class ErrorBoundary extends React.Component {
           <AlertCircle className="h-12 w-12 text-red-400 mb-4" />
           <h2 className="text-xl font-semibold mb-2">Something went wrong</h2>
           <p className="text-muted-foreground text-sm mb-6 max-w-md">
-            {this.state.error?.message || 'An unexpected error occurred on this page.'}
+            {import.meta.env.DEV
+              ? (this.state.error?.message || 'An unexpected error occurred on this page.')
+              : 'An unexpected error occurred on this page. Please try again or return to the Dashboard.'}
           </p>
           <div className="flex gap-3">
             <Button variant="outline" onClick={() => this.handleReset()}>

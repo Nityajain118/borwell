@@ -356,7 +356,7 @@ CREATE TABLE IF NOT EXISTS expenses (
 -- ============================================================
 
 -- Customer financial summary
-CREATE OR REPLACE VIEW vw_customer_summary AS
+CREATE OR REPLACE VIEW vw_customer_summary WITH (security_invoker = true) AS
 SELECT
   c.id,
   c.name,
@@ -374,7 +374,7 @@ LEFT JOIN borewell_jobs j ON j.customer_id = c.id
 GROUP BY c.id, c.name, c.mobile, c.village, c.district, c.is_active;
 
 -- Vehicle financial summary
-CREATE OR REPLACE VIEW vw_vehicle_summary AS
+CREATE OR REPLACE VIEW vw_vehicle_summary WITH (security_invoker = true) AS
 SELECT
   v.id,
   v.name,
@@ -383,14 +383,14 @@ SELECT
   COUNT(DISTINCT j.id) AS total_jobs,
   COALESCE(SUM(DISTINCT i.final_amount), 0) AS total_income,
   COALESCE((SELECT SUM(fe.total_amount) FROM fuel_entries fe WHERE fe.vehicle_id = v.id AND COALESCE(fe.is_deleted, FALSE) = FALSE), 0) AS total_fuel_expense,
-  COALESCE((SELECT SUM(e.amount) FROM expenses e WHERE e.vehicle_id = v.id), 0) AS total_other_expenses
+  COALESCE((SELECT SUM(e.amount) FROM expenses e WHERE e.vehicle_id = v.id AND COALESCE(e.description, '') !~* '^\[(DELETED|OTHER INCOME|CREDIT)'), 0) AS total_other_expenses
 FROM vehicles v
 LEFT JOIN borewell_jobs j ON j.vehicle_id = v.id
 LEFT JOIN invoices i ON i.vehicle_id = v.id
 GROUP BY v.id, v.name, v.reg_number, v.is_active;
 
 -- Supplier outstanding
-CREATE OR REPLACE VIEW vw_supplier_outstanding AS
+CREATE OR REPLACE VIEW vw_supplier_outstanding WITH (security_invoker = true) AS
 SELECT
   fs.id,
   fs.name,
@@ -409,7 +409,7 @@ LEFT JOIN fuel_entries fe ON fe.supplier_id = fs.id
 GROUP BY fs.id, fs.name, fs.contact, fs.address;
 
 -- Invoice payment summary
-CREATE OR REPLACE VIEW vw_invoice_summary AS
+CREATE OR REPLACE VIEW vw_invoice_summary WITH (security_invoker = true) AS
 SELECT
   i.id,
   i.invoice_number,
@@ -430,6 +430,9 @@ JOIN borewell_jobs j ON j.id = i.job_id
 LEFT JOIN payments p ON p.invoice_id = i.id
 GROUP BY i.id, i.invoice_number, i.invoice_date, i.final_amount, i.status,
          c.name, c.mobile, v.name, j.job_number, j.total_depth_ft;
+
+REVOKE ALL ON TABLE vw_customer_summary, vw_vehicle_summary, vw_supplier_outstanding, vw_invoice_summary FROM PUBLIC, anon;
+GRANT SELECT ON TABLE vw_customer_summary, vw_vehicle_summary, vw_supplier_outstanding, vw_invoice_summary TO authenticated;
 
 -- ============================================================
 -- FUNCTIONS

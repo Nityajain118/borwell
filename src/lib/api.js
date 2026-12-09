@@ -41,6 +41,33 @@ export function isDeletedExpense(description) {
   return String(description || '').trim().toUpperCase().startsWith(DELETED_MARKER)
 }
 
+// ── Security Input Validation & Mass-Assignment Whitelist Helpers ────────────
+const SAFE_FILTER_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
+
+export function isSafeFilterId(val) {
+  return typeof val === 'string' && SAFE_FILTER_ID_RE.test(val)
+}
+
+function pickAllowedFields(source, allowedKeys) {
+  const out = {}
+  if (!source || typeof source !== 'object') return out
+  for (const key of allowedKeys) {
+    if (Object.prototype.hasOwnProperty.call(source, key) && source[key] !== undefined) {
+      out[key] = source[key]
+    }
+  }
+  return out
+}
+
+// Prevent regular expense inputs from spoofing system accounting markers
+export function sanitizeExpenseDescription(desc) {
+  if (desc === null || desc === undefined) return null
+  const cleaned = String(desc)
+    .replace(/^\s*\[(DELETED|OTHER INCOME|CREDIT[^\]]*)\]\s*/gi, '')
+    .trim()
+  return cleaned || null
+}
+
 // ── Customers ─────────────────────────────────────────────
 export const customersApi = {
   getAll: () => DEMO_MODE
@@ -60,21 +87,23 @@ export const customersApi = {
     : supabase.from('vw_customer_summary').select('*').eq('id', id).single(),
 
   create: (data) => {
+    const safe = pickAllowedFields(data, ['name', 'mobile', 'alt_mobile', 'address', 'village', 'district', 'notes', 'is_active'])
     if (DEMO_MODE) {
-      const rec = { ...data, id: 'c_new_' + Date.now(), is_active: true, created_at: new Date().toISOString() }
+      const rec = { ...safe, id: 'c_new_' + Date.now(), is_active: true, created_at: new Date().toISOString() }
       store.customers.push(rec)
       return ok(rec)
     }
-    return supabase.from('customers').insert(data).select().single()
+    return supabase.from('customers').insert(safe).select().single()
   },
 
   update: (id, data) => {
+    const safe = pickAllowedFields(data, ['name', 'mobile', 'alt_mobile', 'address', 'village', 'district', 'notes', 'is_active'])
     if (DEMO_MODE) {
       const idx = store.customers.findIndex(c => c.id === id)
-      if (idx >= 0) Object.assign(store.customers[idx], data)
-      return ok(store.customers[idx] || { id, ...data })
+      if (idx >= 0) Object.assign(store.customers[idx], safe)
+      return ok(store.customers[idx] || { id, ...safe })
     }
-    return supabase.from('customers').update(data).eq('id', id).select().single()
+    return supabase.from('customers').update(safe).eq('id', id).select().single()
   },
 
   deactivate: (id) => {
@@ -106,25 +135,27 @@ export const vehiclesApi = {
     : supabase.from('vw_vehicle_summary').select('*').eq('id', id).single(),
 
   create: (data) => {
+    const safe = pickAllowedFields(data, ['reg_number', 'name', 'make_model', 'year', 'notes', 'is_active'])
     if (DEMO_MODE) {
       // Unique reg_number check
-      if (store.vehicles.some(v => v.reg_number === data.reg_number)) {
+      if (store.vehicles.some(v => v.reg_number === safe.reg_number)) {
         return err('Vehicle with this registration number already exists')
       }
-      const rec = { ...data, id: 'v_new_' + Date.now(), is_active: true }
+      const rec = { ...safe, id: 'v_new_' + Date.now(), is_active: true }
       store.vehicles.push(rec)
       return ok(rec)
     }
-    return supabase.from('vehicles').insert(data).select().single()
+    return supabase.from('vehicles').insert(safe).select().single()
   },
 
   update: (id, data) => {
+    const safe = pickAllowedFields(data, ['reg_number', 'name', 'make_model', 'year', 'notes', 'is_active'])
     if (DEMO_MODE) {
       const idx = store.vehicles.findIndex(v => v.id === id)
-      if (idx >= 0) Object.assign(store.vehicles[idx], data)
-      return ok(store.vehicles[idx] || { id, ...data })
+      if (idx >= 0) Object.assign(store.vehicles[idx], safe)
+      return ok(store.vehicles[idx] || { id, ...safe })
     }
-    return supabase.from('vehicles').update(data).eq('id', id).select().single()
+    return supabase.from('vehicles').update(safe).eq('id', id).select().single()
   },
 }
 
@@ -134,13 +165,19 @@ export const driversApi = {
     ? ok([...mockDrivers])
     : supabase.from('drivers').select('*, vehicles(name, reg_number)').eq('is_active', true).order('name'),
 
-  create: (data) => DEMO_MODE
-    ? ok({ ...data, id: 'd_new_' + Date.now() })
-    : supabase.from('drivers').insert(data).select().single(),
+  create: (data) => {
+    const safe = pickAllowedFields(data, ['name', 'mobile', 'license_no', 'vehicle_id', 'is_active'])
+    return DEMO_MODE
+      ? ok({ ...safe, id: 'd_new_' + Date.now() })
+      : supabase.from('drivers').insert(safe).select().single()
+  },
 
-  update: (id, data) => DEMO_MODE
-    ? ok({ id, ...data })
-    : supabase.from('drivers').update(data).eq('id', id).select().single(),
+  update: (id, data) => {
+    const safe = pickAllowedFields(data, ['name', 'mobile', 'license_no', 'vehicle_id', 'is_active'])
+    return DEMO_MODE
+      ? ok({ id, ...safe })
+      : supabase.from('drivers').update(safe).eq('id', id).select().single()
+  },
 }
 
 // ── Jobs ───────────────────────────────────────────────────
@@ -322,7 +359,8 @@ export const fuelApi = {
       store.fuelEntries.push(rec)
       return ok(rec)
     }
-    return supabase.from('fuel_entries').insert(data).select().single()
+    const safe = pickAllowedFields(data, ['vehicle_id', 'supplier_id', 'entry_date', 'quantity_litres', 'rate_per_litre', 'total_amount', 'payment_mode', 'amount_paid', 'fuel_type', 'notes', 'client_request_id'])
+    return supabase.from('fuel_entries').insert(safe).select().single()
   },
 
   /**
@@ -424,12 +462,13 @@ export const fuelApi = {
   },
 
   updateEntry: (id, data) => {
+    const safe = pickAllowedFields(data, ['vehicle_id', 'supplier_id', 'entry_date', 'quantity_litres', 'rate_per_litre', 'total_amount', 'payment_mode', 'amount_paid', 'fuel_type', 'notes'])
     if (DEMO_MODE) {
       const idx = store.fuelEntries.findIndex(e => e.id === id)
-      if (idx >= 0) Object.assign(store.fuelEntries[idx], data)
-      return ok(store.fuelEntries[idx] || { id, ...data })
+      if (idx >= 0) Object.assign(store.fuelEntries[idx], safe)
+      return ok(store.fuelEntries[idx] || { id, ...safe })
     }
-    return supabase.from('fuel_entries').update(data).eq('id', id).select().single()
+    return supabase.from('fuel_entries').update(safe).eq('id', id).select().single()
   },
 
   updateEntrySafe: async (id, payload) => {
@@ -534,12 +573,13 @@ export const fuelApi = {
     : supabase.from('vw_supplier_outstanding').select('*').eq('id', id).single(),
 
   createSupplier: (data) => {
+    const safe = pickAllowedFields(data, ['name', 'contact', 'address', 'is_active'])
     if (DEMO_MODE) {
-      const rec = { ...data, id: 'fs_new_' + Date.now(), is_active: true }
+      const rec = { ...safe, id: 'fs_new_' + Date.now(), is_active: true }
       store.fuelSuppliers.push(rec)
       return ok({ ...rec, ...store.getSupplierSummary(rec.id) })
     }
-    return supabase.from('fuel_suppliers').insert(data).select().single()
+    return supabase.from('fuel_suppliers').insert(safe).select().single()
   },
 
   // Supplier ledger data: fuel entries (debits) + payments (credits) for one supplier
@@ -562,12 +602,18 @@ export const fuelApi = {
   },
 
   createSupplierPayment: (data) => {
+    const amt = Number(data?.amount)
+    if (!Number.isFinite(amt) || amt <= 0) return err('Payment amount must be greater than zero')
+    const safe = {
+      ...pickAllowedFields(data, ['supplier_id', 'payment_date', 'payment_mode', 'reference_no', 'notes']),
+      amount: amt,
+    }
     if (DEMO_MODE) {
-      const rec = { ...data, id: 'sp_new_' + Date.now(), created_at: new Date().toISOString() }
+      const rec = { ...safe, id: 'sp_new_' + Date.now(), created_at: new Date().toISOString() }
       store.supplierPayments.push(rec)
       return ok(rec)
     }
-    return supabase.from('fuel_supplier_payments').insert(data).select().single()
+    return supabase.from('fuel_supplier_payments').insert(safe).select().single()
   },
 
   getSupplierPayments: (sid) => DEMO_MODE
@@ -918,24 +964,30 @@ export const inventoryApi = {
       .select('*, pipe_types(name, size, unit), vehicles!pipe_transactions_source_vehicle_id_fkey(name, reg_number), dest:vehicles!pipe_transactions_dest_vehicle_id_fkey(name, reg_number)')
       .order('created_at', { ascending: false })
     if (filters.pipe_type_id) q = q.eq('pipe_type_id', filters.pipe_type_id)
-    if (filters.vehicle_id)   q = q.or(`source_vehicle_id.eq.${filters.vehicle_id},dest_vehicle_id.eq.${filters.vehicle_id}`)
+    if (filters.vehicle_id) {
+      if (!isSafeFilterId(String(filters.vehicle_id))) {
+        return err('Invalid vehicle filter identifier')
+      }
+      q = q.or(`source_vehicle_id.eq.${filters.vehicle_id},dest_vehicle_id.eq.${filters.vehicle_id}`)
+    }
     return q
   },
 
   createCategory: (data) => {
+    const safe = pickAllowedFields(data, ['name', 'description', 'is_active'])
     if (DEMO_MODE) {
-      const rec = { ...data, id: 'pc_new_' + Date.now(), is_active: true }
+      const rec = { ...safe, id: 'pc_new_' + Date.now(), is_active: true }
       store.pipeCategories.push(rec)
       return ok(rec)
     }
-    return supabase.from('pipe_categories').insert(data).select().single()
+    return supabase.from('pipe_categories').insert(safe).select().single()
   },
 
   createPipeType: (data, existingPipeTypes = []) => {
     const valErr = validateNewPipeType(data, existingPipeTypes)
     if (valErr) return err(valErr)
     const payload = {
-      ...data,
+      ...pickAllowedFields(data, ['category_id', 'size', 'length_per_piece', 'unit', 'specifications']),
       name: String(data.name).trim(),
       is_active: true,
     }
@@ -1500,6 +1552,16 @@ export const billingApi = {
       }
       return ok(rec)
     }
+    const basicAmt = Number(invoiceData.basic_amount ?? 0)
+    const addlAmt  = Number(invoiceData.additional_total ?? 0)
+    const discAmt  = Number(invoiceData.discount ?? 0)
+    const finalAmt = Number(invoiceData.final_amount ?? 0)
+    if (!Number.isFinite(basicAmt) || basicAmt < 0 || !Number.isFinite(addlAmt) || addlAmt < 0 || !Number.isFinite(discAmt) || discAmt < 0 || !Number.isFinite(finalAmt) || finalAmt < 0) {
+      throw new Error('Invoice amounts and discounts cannot be negative')
+    }
+    if (discAmt > basicAmt + addlAmt) {
+      throw new Error('Discount cannot exceed total invoice amount')
+    }
     const { data: inv, error } = await supabase.from('invoices').insert({
       job_id:           invoiceData.job_id,
       customer_id:      invoiceData.customer_id,
@@ -1507,17 +1569,21 @@ export const billingApi = {
       invoice_date:     invoiceData.invoice_date,
       total_depth_ft:   invoiceData.total_depth_ft  ?? null,
       rate_per_foot:    invoiceData.rate_per_foot    ?? null,
-      basic_amount:     invoiceData.basic_amount,
-      additional_total: invoiceData.additional_total ?? 0,
-      discount:         invoiceData.discount         ?? 0,
-      final_amount:     invoiceData.final_amount,
+      basic_amount:     basicAmt,
+      additional_total: addlAmt,
+      discount:         discAmt,
+      final_amount:     finalAmt,
       notes:            invoiceData.notes            || null,
       line_items:       invoiceData.line_items       || null,
-      status:           invoiceData.status           || 'unpaid',
+      status:           ['unpaid', 'partial', 'paid'].includes(invoiceData.status) ? invoiceData.status : 'unpaid',
     }).select().single()
     if (error) throw new Error(error.message || 'Failed to create invoice')
     if (charges && charges.length > 0) {
-      const chargeRows = charges.map(c => ({ ...c, invoice_id: inv.id }))
+      const chargeRows = charges.map(c => ({
+        invoice_id:  inv.id,
+        description: String(c.description || '').trim(),
+        amount:      Math.max(0, Number(c.amount || 0)),
+      }))
       const { error: ce } = await supabase.from('invoice_charges').insert(chargeRows)
       if (ce) throw ce
     }
@@ -1700,8 +1766,20 @@ export const expensesApi = {
   },
 
   create: (data) => {
+    const amt = Number(data?.amount)
+    if (!Number.isFinite(amt) || amt <= 0) {
+      return Promise.reject(new Error('Expense amount must be greater than zero'))
+    }
+    const safe = {
+      vehicle_id:   data.vehicle_id   || null,
+      category_id:  data.category_id  || null,
+      expense_date: data.expense_date || todayLocalISO(),
+      amount:       amt,
+      description:  sanitizeExpenseDescription(data.description),
+      payment_mode: data.payment_mode || 'cash',
+    }
     if (DEMO_MODE) {
-      const vehicle  = data.vehicle_id   ? store.vehicles.find(v => v.id === data.vehicle_id) : null
+      const vehicle  = safe.vehicle_id   ? store.vehicles.find(v => v.id === safe.vehicle_id) : null
       const expCats  = [
         { id: 'ec1', name: 'Vehicle Repair'   },
         { id: 'ec2', name: 'Spare Parts'      },
@@ -1709,18 +1787,17 @@ export const expensesApi = {
         { id: 'ec4', name: 'Office Expense'   },
         { id: 'ec5', name: 'Miscellaneous'    },
       ]
-      const category = data.category_id  ? expCats.find(c => c.id === data.category_id)       : null
+      const category = safe.category_id  ? expCats.find(c => c.id === safe.category_id)       : null
       const rec = {
-        ...data,
+        ...safe,
         id: 'ex_new_' + Date.now(),
-        expense_date: data.expense_date || todayLocalISO(),
         vehicles:           vehicle  ? { name: vehicle.name }  : null,
         expense_categories: category ? { name: category.name } : null,
       }
       store.expenses.push(rec)
       return ok(rec)
     }
-    return supabase.from('expenses').insert(data).select().single().then(r => {
+    return supabase.from('expenses').insert(safe).select().single().then(r => {
       if (r.error) throw new Error(r.error.message || 'Failed to add expense')
       return r
     })
@@ -1735,7 +1812,7 @@ export const expensesApi = {
       category_id:  data.category_id  || null,
       expense_date: data.expense_date,
       amount:       amt,
-      description:  data.description  || null,
+      description:  sanitizeExpenseDescription(data.description),
       payment_mode: data.payment_mode || 'cash',
     }
     const { data: updated, error } = await supabase
@@ -1994,8 +2071,15 @@ export const vehicleAccountingApi = {
     } catch { return { data: [], error: null } }
   },
 
-  createOwnerPayment: (data) =>
-    supabase.from('vehicle_owner_payments').insert(data).select().single(),
+  createOwnerPayment: (data) => {
+    const amt = Number(data?.amount)
+    if (!Number.isFinite(amt) || amt <= 0) return err('Payment amount must be greater than zero')
+    const safe = {
+      ...pickAllowedFields(data, ['vehicle_id', 'payment_date', 'payment_mode', 'notes']),
+      amount: amt,
+    }
+    return supabase.from('vehicle_owner_payments').insert(safe).select().single()
+  },
 }
 
 // ── Daily Ledger ──────────────────────────────────────────
@@ -2223,11 +2307,12 @@ export const dailyLedgerApi = {
 
     // ── CREDIT: Other Income ───────────────────────────────────────────────────
     if (entry_type === 'credit' && transaction_type === 'other_income') {
+      const cleanNote = sanitizeExpenseDescription(description) || 'Other Income'
       const result = await supabase.from('expenses').insert({
         category_id: category_id || null,
         expense_date: date,
         amount: Number(amount),
-        description: `[OTHER INCOME] ${description || 'Other Income'}`,
+        description: `[OTHER INCOME] ${cleanNote}`,
         payment_mode: payment_mode || 'cash',
       }).select().single()
       return result
@@ -2257,7 +2342,7 @@ export const dailyLedgerApi = {
       category_id: category_id || null,
       expense_date: date,
       amount: Number(amount),
-      description: description || 'Quick Entry Expense',
+      description: sanitizeExpenseDescription(description) || 'Quick Entry Expense',
       payment_mode: payment_mode || 'cash',
     }).select().single()
     return result

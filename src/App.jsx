@@ -22,8 +22,6 @@ import ExpensesPage from '@/pages/ExpensesPage'
 import DailyLedgerPage from '@/pages/DailyLedgerPage'
 import ReportsPage from '@/pages/ReportsPage'
 import SettingsPage from '@/pages/SettingsPage'
-// Developer Super-Admin Panel — hidden route, never linked in the UI
-import DevAdminPage from '@/pages/DevAdminPage'
 
 function PrivateRoute({ children }) {
   const { user, loading } = useAuth()
@@ -49,9 +47,6 @@ export default function App() {
 
   return (
     <Routes>
-      {/* ── Hidden Developer Super-Admin Panel (no layout, no auth guard) ── */}
-      <Route path="/dev-9k4p" element={<DevAdminPage />} />
-
       <Route path="/login" element={user ? <Navigate to="/" replace /> : <LoginPage />} />
       <Route path="/" element={<PrivateRoute><Layout /></PrivateRoute>}>
         <Route index element={<ErrorBoundary><Dashboard /></ErrorBoundary>} />

@@ -159,7 +159,9 @@ function PaymentForm({ initial = null, customers, onSave, onCancel, loading }) {
 
 export default function PaymentsPage() {
   const qc = useQueryClient()
-  const { user } = useAuth()
+  const { user, profile } = useAuth()
+  const canEditFinancial   = profile?.role === 'admin' || profile?.role === 'manager'
+  const canDeleteFinancial = profile?.role === 'admin'
   const { lang } = useLang()
 
   const [search,         setSearch]         = useState('')
@@ -308,30 +310,36 @@ export default function PaymentsPage() {
                   </div>
                   {p.notes && <p className="text-xs text-muted-foreground mt-1">{p.notes}</p>}
                 </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="h-8 w-8 text-muted-foreground hover:text-primary"
-                    onClick={() => setEditingPayment(p)}
-                    title="Edit payment"
-                    aria-label="Edit payment"
-                  >
-                    <Pencil className="h-4 w-4" />
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="h-8 w-8 text-muted-foreground hover:text-destructive"
-                    onClick={() => setDeletingPayment(p)}
-                    title="Delete payment"
-                    aria-label="Delete payment"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </Button>
-                </div>
+                {(canEditFinancial || canDeleteFinancial) && (
+                  <div className="flex items-center gap-1 shrink-0">
+                    {canEditFinancial && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8 text-muted-foreground hover:text-primary"
+                        onClick={() => setEditingPayment(p)}
+                        title="Edit payment"
+                        aria-label="Edit payment"
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </Button>
+                    )}
+                    {canDeleteFinancial && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                        onClick={() => setDeletingPayment(p)}
+                        title="Delete payment"
+                        aria-label="Delete payment"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    )}
+                  </div>
+                )}
               </CardContent>
             </Card>
           ))}

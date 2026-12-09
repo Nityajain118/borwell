@@ -7,7 +7,7 @@ import { expensesApi } from '@/lib/api'
 import {
   downloadBackupJSON, exportModuleCSV, validateBackup,
   restoreFromBackup, getLastBackupTime, getLastRestoreTime,
-  fetchLiveRecordCounts, CSV_MODULES,
+  fetchLiveRecordCounts, CSV_MODULES, MAX_BACKUP_FILE_BYTES,
 } from '@/lib/backupRestore'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -128,8 +128,14 @@ function BackupRestoreTabFull({ isAdmin }) {
   const handleFileChange = useCallback((e) => {
     const file = e.target.files?.[0]
     if (!file) return
-    if (!file.name.endsWith('.json')) {
+    if (!file.name.toLowerCase().endsWith('.json')) {
       toast.error('Please upload a .json backup file')
+      e.target.value = ''
+      return
+    }
+    if (file.size > MAX_BACKUP_FILE_BYTES) {
+      toast.error('Backup file is too large (maximum 25 MB).')
+      e.target.value = ''
       return
     }
     setUploadedFile(file)
@@ -424,49 +430,70 @@ export default function SettingsPage() {
   const [showAddCategory, setShowAddCategory] = useState(false)
   const [categoryName, setCategoryName]       = useState('')
   const [showAddUser, setShowAddUser]         = useState(false)
-  const [userForm, setUserForm] = useState({ email: '', password: '', full_name: '', role: 'staff', phone: '' })
-  const setUf = (k, v) => setUserForm(f => ({ ...f, [k]: v }))
 
-  // ── Change Password state ─────────────────────────────────────────────────
-  const [pwForm, setPwForm] = useState({ newPw: '', confirmPw: '' })
+  const isAdmin          = profile?.role === 'admin'
+  const isAdminOrManager = profile?.role === 'admin' || profile?.role === 'manager'
+
+  // ── Change Password state (requires current password re-authentication) ───
+  const [pwForm, setPwForm] = useState({ currentPw: '', newPw: '', confirmPw: '' })
+  const [showCurrentPw, setShowCurrentPw] = useState(false)
   const [showNewPw, setShowNewPw]         = useState(false)
   const [showConfirmPw, setShowConfirmPw] = useState(false)
   const [pwLoading, setPwLoading]         = useState(false)
 
   const { data: categories = [] } = useQuery({ queryKey: ['expense-categories'], queryFn: () => expensesApi.getCategories().then(r => r.data || []) })
-  const { data: users = [] }      = useQuery({ queryKey: ['users'], queryFn: () => supabase.from('user_profiles').select('*').then(r => r.data || []) })
+  const { data: users = [] }      = useQuery({
+    queryKey: ['users'],
+    queryFn: () => supabase.from('user_profiles').select('*').order('created_at', { ascending: true }).then(r => r.data || []),
+    enabled: isAdmin,
+  })
 
   const addCategory = useMutation({
-    mutationFn: () => supabase.from('expense_categories').insert({ name: categoryName }).select().single(),
+    mutationFn: async () => {
+      const clean = categoryName.trim().slice(0, 80)
+      if (!clean) throw new Error('Category name is required')
+      const { data, error } = await supabase.from('expense_categories').insert({ name: clean }).select().single()
+      if (error) throw new Error('Could not add category. Check permissions or duplicate name.')
+      return data
+    },
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['expense-categories'] }); toast.success('Category added'); setShowAddCategory(false); setCategoryName('') },
     onError: (e) => toast.error(e.message),
   })
 
-  const addUser = useMutation({
-    mutationFn: async ({ email, password, full_name, role, phone }) => {
-      const { data, error } = await supabase.auth.admin.createUser({ email, password, email_confirm: true, user_metadata: { full_name } })
-      if (error) throw error
-      await supabase.from('user_profiles').insert({ id: data.user.id, full_name, role, phone })
+  const updateUserProfile = useMutation({
+    mutationFn: async ({ id, patch }) => {
+      if (id === user?.id && (patch.is_active === false || (patch.role && patch.role !== 'admin'))) {
+        throw new Error('You cannot demote or deactivate your own administrator account.')
+      }
+      const allowedPatch = {}
+      if (patch.role && ['admin', 'manager', 'staff'].includes(patch.role)) allowedPatch.role = patch.role
+      if (typeof patch.is_active === 'boolean') allowedPatch.is_active = patch.is_active
+      const { error } = await supabase.from('user_profiles').update(allowedPatch).eq('id', id)
+      if (error) throw new Error('Failed to update user permissions.')
     },
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['users'] }); toast.success('User created'); setShowAddUser(false); setUserForm({ email: '', password: '', full_name: '', role: 'staff', phone: '' }) },
-    onError: (e) => toast.error(e.message || 'Failed to create user. Admin API may require service key.'),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['users'] })
+      toast.success('User permissions updated')
+    },
+    onError: (e) => toast.error(e.message || 'Failed to update user'),
   })
 
   const roleColors = { admin: 'default', manager: 'secondary', staff: 'outline' }
 
   async function handleChangePassword() {
-    const { newPw, confirmPw } = pwForm
-    if (!newPw || !confirmPw) { toast.error('Please fill in both password fields.'); return }
-    if (newPw.length < 6) { toast.error('Password must be at least 6 characters.'); return }
+    const { currentPw, newPw, confirmPw } = pwForm
+    if (!currentPw || !newPw || !confirmPw) { toast.error('Please fill in current and new password fields.'); return }
+    if (newPw.length < 10) { toast.error('New password must be at least 10 characters.'); return }
     if (newPw !== confirmPw) { toast.error('Passwords do not match. Please re-enter.'); return }
+    if (currentPw === newPw) { toast.error('New password must be different from current password.'); return }
     setPwLoading(true)
     try {
-      await changePassword(newPw)
+      await changePassword(currentPw, newPw)
       toast.success('Password updated successfully!')
-      setPwForm({ newPw: '', confirmPw: '' })
+      setPwForm({ currentPw: '', newPw: '', confirmPw: '' })
     } catch (err) {
       if (err.message?.includes('DEMO_MODE')) {
-        toast.info('Password change is disabled in Demo/Preview mode. Connect your Supabase project to enable this.', { duration: 5000 })
+        toast.info('Password change is disabled in Demo/Preview mode.', { duration: 5000 })
       } else {
         toast.error(err.message || 'Failed to update password. Please try again.')
       }
@@ -487,7 +514,7 @@ export default function SettingsPage() {
           <TabsTrigger value="navigation"><Smartphone className="h-4 w-4 mr-1" />{t('navigation', lang)}</TabsTrigger>
           <TabsTrigger value="language"><Languages className="h-4 w-4 mr-1" />{t('language', lang)}</TabsTrigger>
           <TabsTrigger value="appearance"><Sun className="h-4 w-4 mr-1" />Appearance</TabsTrigger>
-          <TabsTrigger value="backup"><HardDrive className="h-4 w-4 mr-1" />{t('backup_restore', lang)}</TabsTrigger>
+          {isAdmin && <TabsTrigger value="backup"><HardDrive className="h-4 w-4 mr-1" />{t('backup_restore', lang)}</TabsTrigger>}
         </TabsList>
 
         {/* Profile tab */}
@@ -515,16 +542,39 @@ export default function SettingsPage() {
                   <Lock className="h-5 w-5 text-muted-foreground" />
                   Change Password
                 </CardTitle>
-                <CardDescription>Update your login password. Use at least 6 characters.</CardDescription>
+                <CardDescription>Verify your current password and enter a strong new password (at least 10 characters).</CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
+                <div className="space-y-1">
+                  <Label htmlFor="current-pw">Current Password</Label>
+                  <div className="relative">
+                    <Input
+                      id="current-pw"
+                      type={showCurrentPw ? 'text' : 'password'}
+                      placeholder="Enter current password"
+                      value={pwForm.currentPw}
+                      onChange={e => setPwForm(f => ({ ...f, currentPw: e.target.value }))}
+                      className="pr-10"
+                      autoComplete="current-password"
+                    />
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => setShowCurrentPw(v => !v)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
+                    >
+                      {showCurrentPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+
                 <div className="space-y-1">
                   <Label htmlFor="new-pw">New Password</Label>
                   <div className="relative">
                     <Input
                       id="new-pw"
                       type={showNewPw ? 'text' : 'password'}
-                      placeholder="Enter new password"
+                      placeholder="At least 10 characters"
                       value={pwForm.newPw}
                       onChange={e => setPwForm(f => ({ ...f, newPw: e.target.value }))}
                       className="pr-10"
@@ -564,13 +614,13 @@ export default function SettingsPage() {
                   </div>
                 </div>
 
-                {pwForm.newPw && pwForm.newPw.length < 6 && (
-                  <p className="text-xs text-destructive">Password must be at least 6 characters.</p>
+                {pwForm.newPw && pwForm.newPw.length < 10 && (
+                  <p className="text-xs text-destructive">Password must be at least 10 characters.</p>
                 )}
                 {pwForm.newPw && pwForm.confirmPw && pwForm.newPw !== pwForm.confirmPw && (
                   <p className="text-xs text-destructive">Passwords do not match.</p>
                 )}
-                {pwForm.newPw && pwForm.confirmPw && pwForm.newPw === pwForm.confirmPw && pwForm.newPw.length >= 6 && (
+                {pwForm.newPw && pwForm.confirmPw && pwForm.newPw === pwForm.confirmPw && pwForm.newPw.length >= 10 && (
                   <p className="text-xs text-green-600">✓ Passwords match</p>
                 )}
 
@@ -587,7 +637,7 @@ export default function SettingsPage() {
           <Card className="max-w-lg">
             <CardHeader className="flex flex-row items-center justify-between">
               <div><CardTitle>Expense Categories</CardTitle><CardDescription>Manage expense categories</CardDescription></div>
-              <Button size="sm" onClick={() => setShowAddCategory(true)}><Plus className="h-4 w-4 mr-1" />Add</Button>
+              {isAdminOrManager && <Button size="sm" onClick={() => setShowAddCategory(true)}><Plus className="h-4 w-4 mr-1" />Add</Button>}
             </CardHeader>
             <CardContent>
               <div className="grid grid-cols-2 gap-2">
@@ -600,26 +650,57 @@ export default function SettingsPage() {
         </TabsContent>
 
         {/* Users tab (admin only) */}
-        {profile?.role === 'admin' && (
+        {isAdmin && (
           <TabsContent value="users">
             <Card className="max-w-2xl">
-              <CardHeader className="flex flex-row items-center justify-between">
-                <div><CardTitle>System Users</CardTitle><CardDescription>Manage user accounts</CardDescription></div>
-                <Button size="sm" onClick={() => setShowAddUser(true)}><Plus className="h-4 w-4 mr-1" />Add User</Button>
+              <CardHeader className="flex flex-row items-center justify-between gap-3">
+                <div><CardTitle>System Users</CardTitle><CardDescription>Manage staff roles and active access</CardDescription></div>
+                <Button size="sm" variant="outline" onClick={() => setShowAddUser(true)}><Plus className="h-4 w-4 mr-1" />Invite / Add Staff</Button>
               </CardHeader>
               <CardContent className="space-y-3">
-                {users.map(u => (
-                  <div key={u.id} className="flex items-center justify-between p-3 rounded-lg border">
-                    <div>
-                      <p className="font-medium">{u.full_name}</p>
-                      {u.phone && <p className="text-sm text-muted-foreground">{u.phone}</p>}
+                {users.map(u => {
+                  const isSelf = u.id === user?.id
+                  const active = u.is_active !== false
+                  return (
+                    <div key={u.id} className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-lg border">
+                      <div>
+                        <p className="font-medium">
+                          {u.full_name}
+                          {isSelf && <span className="text-xs text-muted-foreground ml-1.5">(You)</span>}
+                        </p>
+                        {u.phone && <p className="text-sm text-muted-foreground">{u.phone}</p>}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <select
+                          aria-label={`Role for ${u.full_name}`}
+                          disabled={isSelf || updateUserProfile.isPending}
+                          value={u.role || 'staff'}
+                          onChange={e => updateUserProfile.mutate({ id: u.id, patch: { role: e.target.value } })}
+                          className="h-8 rounded-md border border-input bg-background px-2 text-xs capitalize"
+                        >
+                          <option value="staff">Staff</option>
+                          <option value="manager">Manager</option>
+                          <option value="admin">Admin</option>
+                        </select>
+                        <Badge variant={active ? (roleColors[u.role] || 'outline') : 'destructive'} className="capitalize">
+                          {active ? 'Active' : 'Inactive'}
+                        </Badge>
+                        {!isSelf && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={active ? 'outline' : 'default'}
+                            disabled={updateUserProfile.isPending}
+                            onClick={() => updateUserProfile.mutate({ id: u.id, patch: { is_active: !active } })}
+                            className="h-8 text-xs"
+                          >
+                            {active ? 'Deactivate' : 'Activate'}
+                          </Button>
+                        )}
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <Badge variant={roleColors[u.role] || 'outline'} className="capitalize">{u.role}</Badge>
-                      {!u.is_active && <Badge variant="destructive">Inactive</Badge>}
-                    </div>
-                  </div>
-                ))}
+                  )
+                })}
               </CardContent>
             </Card>
           </TabsContent>
@@ -736,10 +817,12 @@ export default function SettingsPage() {
           </Card>
         </TabsContent>
 
-        {/* Backup & Restore tab */}
-        <TabsContent value="backup">
-          <BackupRestoreTabFull isAdmin={profile?.role === 'admin'} />
-        </TabsContent>
+        {/* Backup & Restore tab (strictly Admin only) */}
+        {isAdmin && (
+          <TabsContent value="backup">
+            <BackupRestoreTabFull isAdmin={isAdmin} />
+          </TabsContent>
+        )}
       </Tabs>
 
       {/* Add Category Dialog */}
@@ -747,36 +830,33 @@ export default function SettingsPage() {
         <DialogContent className="max-w-sm">
           <DialogHeader><DialogTitle>Add Expense Category</DialogTitle></DialogHeader>
           <div className="space-y-3">
-            <div className="space-y-1"><Label>Category Name *</Label><Input value={categoryName} onChange={e => setCategoryName(e.target.value)} placeholder="e.g. Vehicle Repair" /></div>
+            <div className="space-y-1"><Label>Category Name *</Label><Input value={categoryName} onChange={e => setCategoryName(e.target.value)} placeholder="e.g. Vehicle Repair" maxLength={80} /></div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowAddCategory(false)}>Cancel</Button>
-            <Button onClick={() => { if (!categoryName) { toast.error('Name required'); return } addCategory.mutate() }} disabled={addCategory.isPending}>Add</Button>
+            <Button onClick={() => { if (!categoryName.trim()) { toast.error('Name required'); return } addCategory.mutate() }} disabled={addCategory.isPending}>Add</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      {/* Add User Dialog */}
+      {/* Safe Admin Staff Provisioning Guide Dialog (never exposes service_role key in browser) */}
       <Dialog open={showAddUser} onOpenChange={setShowAddUser}>
-        <DialogContent className="max-w-sm">
-          <DialogHeader><DialogTitle>Add New User</DialogTitle></DialogHeader>
-          <div className="space-y-3">
-            <div className="space-y-1"><Label>Full Name *</Label><Input value={userForm.full_name} onChange={e => setUf('full_name', e.target.value)} placeholder="User's full name" /></div>
-            <div className="space-y-1"><Label>Email *</Label><Input type="email" value={userForm.email} onChange={e => setUf('email', e.target.value)} placeholder="user@example.com" /></div>
-            <div className="space-y-1"><Label>Password *</Label><Input type="password" value={userForm.password} onChange={e => setUf('password', e.target.value)} placeholder="At least 8 characters" /></div>
-            <div className="space-y-1"><Label>Phone</Label><Input value={userForm.phone} onChange={e => setUf('phone', e.target.value)} placeholder="Phone number" /></div>
-            <div className="space-y-1">
-              <Label>Role</Label>
-              <select className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm" value={userForm.role} onChange={e => setUf('role', e.target.value)}>
-                <option value="staff">Staff</option>
-                <option value="manager">Manager</option>
-                <option value="admin">Admin</option>
-              </select>
-            </div>
+        <DialogContent className="max-w-md">
+          <DialogHeader><DialogTitle>Invite or Add a Staff Account</DialogTitle></DialogHeader>
+          <div className="space-y-3 text-sm text-muted-foreground">
+            <p>
+              For production security, user account creation is performed server-side in Supabase Auth so privileged
+              service keys are never exposed in the browser.
+            </p>
+            <ol className="list-decimal list-inside space-y-1.5 text-foreground text-xs bg-muted/40 p-3 rounded-lg border">
+              <li>Open <strong>Supabase Dashboard → Authentication → Users</strong>.</li>
+              <li>Click <strong>Invite User</strong> or <strong>Add User → Create New User</strong>.</li>
+              <li>Keep <em>Allow new users to sign up</em> turned <strong>OFF</strong> under Authentication → Providers.</li>
+              <li>The user automatically receives a least-privilege <strong>Staff</strong> profile here, where you can promote them to <strong>Manager</strong> or <strong>Admin</strong> or deactivate them anytime.</li>
+            </ol>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setShowAddUser(false)}>Cancel</Button>
-            <Button onClick={() => { if (!userForm.full_name || !userForm.email || !userForm.password) { toast.error('All fields required'); return } addUser.mutate(userForm) }} disabled={addUser.isPending}>{addUser.isPending ? 'Creating...' : 'Create User'}</Button>
+            <Button onClick={() => setShowAddUser(false)}>Done</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

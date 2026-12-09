@@ -16,6 +16,48 @@ import { todayLocalISO } from './format'
 const APP_NAME       = 'Kushwaha Borewell Management System'
 const BACKUP_VERSION = '2.0'
 const SCHEMA_VERSION = '2026.12'
+export const MAX_BACKUP_FILE_BYTES = 25 * 1024 * 1024 // 25 MB upload safety cap
+const MAX_TOTAL_BACKUP_ROWS = 250_000
+
+// Strict per-table column whitelists to prevent mass-assignment / prototype pollution on restore
+const TABLE_ALLOWED_COLUMNS = {
+  customers:              new Set(['id','name','mobile','alt_mobile','address','village','district','notes','is_active','created_at','updated_at']),
+  vehicles:               new Set(['id','reg_number','name','make_model','year','is_active','notes','created_at','updated_at']),
+  drivers:                new Set(['id','name','mobile','license_no','vehicle_id','is_active','created_at','updated_at']),
+  fuel_suppliers:         new Set(['id','name','contact','address','is_active','created_at']),
+  expense_categories:     new Set(['id','name','created_at']),
+  pipe_categories:        new Set(['id','name','description','is_active','created_at']),
+  pipe_types:             new Set(['id','category_id','name','size','length_per_piece','unit','specifications','sort_order','is_predefined','is_active','created_at']),
+  pipe_stock_master:      new Set(['id','pipe_type_id','total_qty','updated_at']),
+  pipe_stock_godown:      new Set(['id','pipe_type_id','current_qty','updated_at']),
+  pipe_stock_vehicle:     new Set(['id','vehicle_id','pipe_type_id','current_qty','updated_at']),
+  borewell_jobs:          new Set(['id','job_number','customer_id','vehicle_id','driver_id','job_date','location','village','district','status','total_depth_ft','water_found','water_depth_ft','casing_depth_ft','notes','drilling_start_date','completion_date','drilling_rate_mode','drilling_rate','drilling_amount','rate_slabs','materials','discount','created_by','created_at','updated_at']),
+  job_pipe_usage:         new Set(['id','job_id','vehicle_id','pipe_type_id','quantity_used','quantity_returned','quantity_damaged','notes','created_at']),
+  pipe_transactions:      new Set(['id','pipe_type_id','txn_type','quantity','unit','txn_date','source_location','source_vehicle_id','dest_location','dest_vehicle_id','job_id','reference_note','txn_ref','client_request_id','created_by','created_at']),
+  invoices:               new Set(['id','invoice_number','job_id','customer_id','vehicle_id','invoice_date','total_depth_ft','rate_per_foot','basic_amount','additional_total','discount','final_amount','notes','line_items','status','created_by','created_at','updated_at']),
+  invoice_charges:        new Set(['id','invoice_id','description','amount']),
+  payments:               new Set(['id','invoice_id','customer_id','payment_date','amount','payment_mode','payment_type','reference_no','notes','created_by','created_at']),
+  fuel_entries:           new Set(['id','vehicle_id','supplier_id','entry_date','quantity_litres','rate_per_litre','total_amount','payment_mode','amount_paid','fuel_type','notes','created_by','client_request_id','is_deleted','deleted_at','deleted_by','created_at','updated_at']),
+  fuel_supplier_payments: new Set(['id','supplier_id','payment_date','amount','payment_mode','reference_no','notes','created_by','created_at']),
+  expenses:               new Set(['id','vehicle_id','category_id','expense_date','amount','description','payment_mode','created_by','created_at','updated_at']),
+  vehicle_owner_payments: new Set(['id','vehicle_id','amount','payment_date','payment_mode','notes','created_at']),
+}
+
+async function assertAdminAccess() {
+  const { data: sessionData } = await supabase.auth.getSession()
+  const uid = sessionData?.session?.user?.id
+  if (!uid) {
+    throw new Error('Authentication required for backup and restore operations.')
+  }
+  const { data: profile, error } = await supabase
+    .from('user_profiles')
+    .select('role, is_active')
+    .eq('id', uid)
+    .maybeSingle()
+  if (error || !profile || profile.is_active === false || profile.role !== 'admin') {
+    throw new Error('Administrator privileges are required for backup and restore operations.')
+  }
+}
 
 // Tables in strict Foreign-Key parent -> child restore order
 const BACKUP_TABLES = [
@@ -66,6 +108,7 @@ async function computeSha256(str) {
  * Fetch exact live row counts for every backup table in Supabase.
  */
 export async function fetchLiveRecordCounts() {
+  await assertAdminAccess()
   const results = await Promise.all(
     BACKUP_TABLES.map(async (t) => {
       const { count, error } = await supabase
@@ -89,6 +132,7 @@ export async function fetchLiveRecordCounts() {
  * Build a complete, checksummed JSON backup directly from live Supabase tables.
  */
 export async function buildBackupObject() {
+  await assertAdminAccess()
   const now = new Date().toISOString()
   const data = {}
   const record_counts = {}
@@ -148,16 +192,16 @@ export async function downloadBackupJSON() {
   document.body.removeChild(a)
   URL.revokeObjectURL(url)
 
-  localStorage.setItem('borwell_last_backup', new Date().toISOString())
+  try { localStorage.setItem('borwell_last_backup', new Date().toISOString()) } catch {}
   return { filename, counts: backup._meta.record_counts }
 }
 
 export function getLastBackupTime() {
-  return localStorage.getItem('borwell_last_backup') || null
+  try { return localStorage.getItem('borwell_last_backup') || null } catch { return null }
 }
 
 export function getLastRestoreTime() {
-  return localStorage.getItem('borwell_last_restore') || null
+  try { return localStorage.getItem('borwell_last_restore') || null } catch { return null }
 }
 
 // ─── LIVE CSV EXPORT PER MODULE ──────────────────────────────────────────────
@@ -294,6 +338,7 @@ export const CSV_MODULES = {
 }
 
 export async function exportModuleCSV(moduleKey) {
+  await assertAdminAccess()
   const mod = CSV_MODULES[moduleKey]
   if (!mod) throw new Error(`Unknown export module: ${moduleKey}`)
   const { data, error } = await mod.fetch()
@@ -332,15 +377,29 @@ export async function validateBackup(obj) {
     }
   }
 
-  // Verify SHA-256 checksum if present
-  if (errors.length === 0 && obj._meta?.checksum_sha256) {
-    const payloadData = {}
-    for (const t of BACKUP_TABLES) {
-      if (Array.isArray(obj[t.key])) payloadData[t.key] = obj[t.key]
-    }
-    const actual = await computeSha256(JSON.stringify(payloadData))
-    if (actual !== obj._meta.checksum_sha256) {
-      errors.push('Backup file checksum mismatch — file may be corrupted or modified.')
+  let totalRows = 0
+  for (const t of BACKUP_TABLES) {
+    if (Array.isArray(obj[t.key])) totalRows += obj[t.key].length
+  }
+  if (totalRows > MAX_TOTAL_BACKUP_ROWS) {
+    errors.push(`Backup exceeds maximum allowed row count (${MAX_TOTAL_BACKUP_ROWS}).`)
+  }
+
+  // Require integrity checksum on v2.0+ live backups (and verify whenever present)
+  if (errors.length === 0) {
+    const isLiveV2 = obj._meta?.source === 'supabase_live'
+    const providedHash = obj._meta?.checksum_sha256
+    if (isLiveV2 && (!providedHash || typeof providedHash !== 'string')) {
+      errors.push('Missing SHA-256 integrity checksum on v2.0 backup file.')
+    } else if (providedHash) {
+      const payloadData = {}
+      for (const t of BACKUP_TABLES) {
+        if (Array.isArray(obj[t.key])) payloadData[t.key] = obj[t.key]
+      }
+      const actual = await computeSha256(JSON.stringify(payloadData))
+      if (actual !== providedHash) {
+        errors.push('Backup file checksum mismatch — file may be corrupted or modified.')
+      }
     }
   }
 
@@ -357,6 +416,7 @@ export async function validateBackup(obj) {
  * Inserts missing records using `ignoreDuplicates: true` (never wipes live rows).
  */
 export async function restoreFromBackup(backupObj) {
+  await assertAdminAccess()
   const check = await validateBackup(backupObj)
   if (!check.valid) {
     return { success: false, error: check.errors.join(' '), restoredCounts: null }
@@ -372,15 +432,22 @@ export async function restoreFromBackup(backupObj) {
       continue
     }
 
-    // Strip any joined nested objects if a legacy backup had them
-    const cleanRows = rows.map(row => {
-      const out = {}
-      for (const [k, v] of Object.entries(row)) {
-        if (v !== null && typeof v === 'object' && !Array.isArray(v)) continue
-        out[k] = v
-      }
-      return out
-    })
+    const allowedSet = TABLE_ALLOWED_COLUMNS[t.table]
+
+    // Strictly whitelist allowed columns & strip prototype/nested object keys
+    const cleanRows = rows
+      .filter(row => row && typeof row === 'object' && !Array.isArray(row))
+      .map(row => {
+        const out = Object.create(null)
+        for (const [k, v] of Object.entries(row)) {
+          if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
+          if (allowedSet && !allowedSet.has(k)) continue
+          if (v !== null && typeof v === 'object' && !Array.isArray(v)) continue
+          out[k] = v
+        }
+        return { ...out }
+      })
+      .filter(row => Object.keys(row).length > 0)
 
     // Batch in chunks of 200 for reliability
     for (let i = 0; i < cleanRows.length; i += 200) {
@@ -404,6 +471,6 @@ export async function restoreFromBackup(backupObj) {
     restoredCounts[t.key] = cleanRows.length
   }
 
-  localStorage.setItem('borwell_last_restore', new Date().toISOString())
+  try { localStorage.setItem('borwell_last_restore', new Date().toISOString()) } catch {}
   return { success: true, error: null, restoredCounts, skippedTables }
 }
