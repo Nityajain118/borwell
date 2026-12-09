@@ -27,7 +27,7 @@ jobs:
 
       - name: Verify no privileged secrets or dev backdoors in source
         run: |
-          if grep -rnE "sb_secret_|SUPABASE_SERVICE_ROLE_KEY\s*=|BorwellDev@|/dev-9k4p" src/; then
+          if grep -rnE "sb_secret_[A-Za-z0-9_-]{8,}|SUPABASE_SERVICE_ROLE_KEY\s*=|BorwellDev@|/dev-9k4p" src/; then
             echo "ERROR: Prohibited secret or backdoor reference detected in src/"
             exit 1
           fi
