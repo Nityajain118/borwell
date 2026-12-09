@@ -2251,7 +2251,7 @@ BEGIN
 END;
 $$;
 
-DO $
+DO $$
 BEGIN
   DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
   CREATE TRIGGER on_auth_user_created
@@ -2259,7 +2259,7 @@ BEGIN
     FOR EACH ROW EXECUTE FUNCTION public.handle_new_auth_user();
 EXCEPTION WHEN insufficient_privilege THEN
   RAISE NOTICE 'Skipped auth.users trigger creation (insufficient_privilege) — ensure Supabase Auth hook/trigger on_auth_user_created exists via Dashboard SQL/Postgres role.';
-END $;
+END $$;
 
 -- ── 2. Server-Side Active-User & Role Helper Functions ───────────────────────
 CREATE OR REPLACE FUNCTION public.is_active_user()
