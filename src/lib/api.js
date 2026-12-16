@@ -245,21 +245,30 @@ export const jobsApi = {
       store.jobs.push(rec)
       return ok(rec)
     }
-    return supabase.from('borewell_jobs').insert({
-      customer_id:     data.customer_id,
-      vehicle_id:      data.vehicle_id  || null,
-      driver_id:       data.driver_id   || null,
-      job_date:        data.job_date,
-      location:        data.location    || null,
-      village:         data.village     || null,
-      district:        data.district    || null,
-      status:          data.status      || 'pending',
-      notes:           data.notes       || null,
-      total_depth_ft:  data.total_depth_ft  ?? null,
-      water_depth_ft:  data.water_depth_ft  ?? null,
-      casing_depth_ft: data.casing_depth_ft ?? null,
-      water_found:     data.water_found     ?? null,
-    }).select().single().then(r => {
+    const insertPayload = {
+      customer_id:         data.customer_id,
+      vehicle_id:          data.vehicle_id  || null,
+      driver_id:           data.driver_id   || null,
+      job_date:            data.job_date,
+      location:            data.location    || null,
+      village:             data.village     || null,
+      district:            data.district    || null,
+      status:              data.status      || 'pending',
+      notes:               data.notes       || null,
+      total_depth_ft:      data.total_depth_ft  ?? null,
+      water_depth_ft:      data.water_depth_ft  ?? null,
+      casing_depth_ft:     data.casing_depth_ft ?? null,
+      water_found:         data.water_found     ?? null,
+      drilling_start_date: data.drilling_start_date || null,
+      completion_date:     data.completion_date     || null,
+      drilling_rate_mode:  data.drilling_rate_mode  || 'single',
+      drilling_rate:       data.drilling_rate       ?? null,
+      drilling_amount:     data.drilling_amount     ?? null,
+      rate_slabs:          data.rate_slabs          ?? null,
+      materials:           data.materials           ?? null,
+      discount:            data.discount            ?? 0,
+    }
+    return supabase.from('borewell_jobs').insert(insertPayload).select().single().then(r => {
       if (r.error) throw new Error(r.error.message || 'Failed to create borewell job')
       return r
     })
@@ -1611,6 +1620,68 @@ export const billingApi = {
   getByJob: (jid) => DEMO_MODE
     ? ok(store.invoices.filter(i => i.job_id === jid))
     : supabase.from('invoices').select('*, invoice_charges(*)').eq('job_id', jid),
+
+  delete: async (id) => {
+    if (!id) throw new Error('Invoice ID is required')
+    if (DEMO_MODE) {
+      const idx = store.invoices.findIndex(i => i.id === id)
+      if (idx < 0) throw new Error('Invoice not found')
+      const [removed] = store.invoices.splice(idx, 1)
+      store.payments = store.payments.filter(p => p.invoice_id !== id)
+      return { data: { deleted: true, invoice_id: id, invoice_number: removed?.invoice_number }, error: null }
+    }
+    const { data, error } = await supabase.rpc('delete_invoice_safe', { p_invoice_id: id })
+    if (error) {
+      const msg = String(error.message || '')
+      if (error.code === '42883' || error.code === 'PGRST202' || /delete_invoice_safe|Could not find the function/i.test(msg)) {
+        throw new Error('To delete invoices, run supabase/migrations/010_delete_invoice_safe.sql once in Supabase SQL Editor.')
+      }
+      if (error.code === '42501' || /Administrator privileges/i.test(msg)) {
+        throw new Error('Only Admin accounts can delete invoices.')
+      }
+      throw new Error(msg || 'Failed to delete invoice')
+    }
+    return { data, error: null }
+  },
+}
+
+// Shared React Query cache invalidation after any invoice creation or deletion
+export function invalidateInvoiceRelatedQueries(qc) {
+  if (!qc) return
+  const keys = [
+    'invoices',
+    'invoice',
+    'invoice-payments',
+    'invoices-report',
+    'jobs',
+    'job',
+    'jobs-all',
+    'job-invoices',
+    'jobs-report',
+    'customer-invoices',
+    'customer-payments',
+    'customer-summary',
+    'customer-ledger',
+    'customer-jobs',
+    'customers-summary',
+    'customers-report',
+    'payments',
+    'payment-form-invoices',
+    'vehicle-accounting',
+    'vehicle-summary',
+    'vehicles-summary',
+    'vehicle-jobs',
+    'vehicle-pipe-stock',
+    'all-vehicle-stock',
+    'pipe-transactions',
+    'daily-ledger',
+    'dashboard-summary',
+    'dashboard-pending',
+    'dashboard-recent-jobs',
+    'dashboard-recent-payments',
+    'backup-live-counts',
+  ]
+  for (const k of keys) qc.invalidateQueries({ queryKey: [k] })
 }
 
 // ── Customer Ledger ────────────────────────────────────────

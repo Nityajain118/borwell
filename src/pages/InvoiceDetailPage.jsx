@@ -1,9 +1,10 @@
 import React, { useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { billingApi, paymentsApi } from '@/lib/api'
+import { billingApi, paymentsApi, invalidateInvoiceRelatedQueries } from '@/lib/api'
 import { formatCurrency, formatDate, formatDepth, todayLocalISO } from '@/lib/format'
 import LoadingSpinner from '@/components/LoadingSpinner'
+import ConfirmDialog from '@/components/ConfirmDialog'
 import { InvoiceStatusBadge } from '@/components/StatusBadge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -12,7 +13,7 @@ import { Label } from '@/components/ui/label'
 import { Separator } from '@/components/ui/separator'
 import { Badge } from '@/components/ui/badge'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
-import { ArrowLeft, Printer, CreditCard, Building2, User, Wrench, MessageCircle, Loader2 } from 'lucide-react'
+import { ArrowLeft, Printer, CreditCard, Building2, User, Wrench, MessageCircle, Loader2, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useAuth } from '@/contexts/AuthContext'
 import { useReactToPrint } from 'react-to-print'
@@ -72,8 +73,10 @@ export default function InvoiceDetailPage() {
   const { id } = useParams()
   const navigate = useNavigate()
   const qc = useQueryClient()
-  const { user } = useAuth()
+  const { user, profile } = useAuth()
+  const isAdmin = profile?.role === 'admin'
   const [showPayment, setShowPayment] = useState(false)
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const [waSending, setWaSending] = useState(false)
   const printRef = useRef()
 
@@ -89,8 +92,23 @@ export default function InvoiceDetailPage() {
 
   const recordPayment = useMutation({
     mutationFn: (data) => paymentsApi.create({ ...data, invoice_id: id, customer_id: invoice.customer_id, created_by: user?.id }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['invoice', id] }); qc.invalidateQueries({ queryKey: ['invoice-payments', id] }); qc.invalidateQueries({ queryKey: ['invoices'] }); qc.invalidateQueries({ queryKey: ['customer-invoices'] }); qc.invalidateQueries({ queryKey: ['customer-payments'] }); qc.invalidateQueries({ queryKey: ['customer-summary'] }); qc.invalidateQueries({ queryKey: ['customer-ledger'] }); toast.success(t('payment_recorded', lang)); setShowPayment(false) },
+    onSuccess: () => { invalidateInvoiceRelatedQueries(qc); toast.success(t('payment_recorded', lang)); setShowPayment(false) },
     onError: (e) => toast.error(e.message || 'Failed to record payment'),
+  })
+
+  const deleteInvoice = useMutation({
+    mutationFn: () => billingApi.delete(id),
+    onSuccess: ({ data }) => {
+      qc.removeQueries({ queryKey: ['invoice', id] })
+      invalidateInvoiceRelatedQueries(qc)
+      const extras = []
+      if (data?.deleted_payments_count > 0) extras.push(`${data.deleted_payments_count} linked payment(s) removed`)
+      if (data?.restored_pipes_count > 0) extras.push(`${data.restored_pipes_count} pipe item(s) restored to vehicle stock`)
+      toast.success(`Invoice ${invoice?.invoice_number || ''} deleted${extras.length ? ` · ${extras.join(', ')}` : ''}`)
+      setShowDeleteConfirm(false)
+      navigate('/billing', { replace: true })
+    },
+    onError: (e) => toast.error(e.message || 'Failed to delete invoice'),
   })
 
   const handlePrint = useReactToPrint({ contentRef: printRef, documentTitle: `Invoice-${invoice?.invoice_number}` })
@@ -130,6 +148,16 @@ export default function InvoiceDetailPage() {
         </Button>
         <Button variant="outline" onClick={handlePrint}><Printer className="h-4 w-4 mr-2" />{t('print', lang)}</Button>
         {balanceDue > 0.01 && <Button onClick={() => setShowPayment(true)}><CreditCard className="h-4 w-4 mr-2" />{t('record_payment', lang)}</Button>}
+        {isAdmin && (
+          <Button
+            variant="outline"
+            onClick={() => setShowDeleteConfirm(true)}
+            className="gap-1.5 text-red-600 border-red-300 hover:bg-red-50 hover:text-red-700 dark:text-red-400 dark:border-red-800 dark:hover:bg-red-950/40"
+          >
+            <Trash2 className="h-4 w-4" />
+            Delete
+          </Button>
+        )}
       </div>
 
       {/* Printable Invoice */}
@@ -337,6 +365,17 @@ export default function InvoiceDetailPage() {
           />
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={showDeleteConfirm}
+        onOpenChange={setShowDeleteConfirm}
+        title={`Delete ${invoice.invoice_number}?`}
+        description={`Permanently delete invoice ${invoice.invoice_number} (${formatCurrency(invoice.final_amount)}) from Billing, Borewell Job, Customer Ledger, Vehicle Accounting, Dashboard, and Daily Ledger.${payments.length > 0 ? ` This will also delete ${payments.length} linked payment(s) totaling ${formatCurrency(totalPaid)}.` : ''} Any vehicle pipe stock automatically deducted for this invoice will be restored.`}
+        confirmLabel="Delete Invoice"
+        variant="destructive"
+        loading={deleteInvoice.isPending}
+        onConfirm={() => deleteInvoice.mutate()}
+      />
     </div>
   )
 }

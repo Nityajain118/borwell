@@ -1,13 +1,14 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
-import { billingApi, customersApi, vehiclesApi, jobsApi, inventoryApi } from '@/lib/api'
+import { billingApi, customersApi, vehiclesApi, jobsApi, inventoryApi, invalidateInvoiceRelatedQueries } from '@/lib/api'
 import { formatCurrency, formatDate, formatDepth, todayLocalISO } from '@/lib/format'
 import { calcSlabLineAmount, parseSlabs } from '@/lib/drilling'
 import { extractPipeDeductionsFromLineItems, formatPipeQty } from '@/lib/pipeInventory'
 import PageHeader from '@/components/PageHeader'
 import SearchInput from '@/components/SearchInput'
 import LoadingSpinner from '@/components/LoadingSpinner'
+import ConfirmDialog from '@/components/ConfirmDialog'
 import EmptyState from '@/components/EmptyState'
 import { InvoiceStatusBadge } from '@/components/StatusBadge'
 import { Button } from '@/components/ui/button'
@@ -564,7 +565,8 @@ function CreateInvoiceForm({ onSave, onCancel, loading, customers, vehicles, job
 // ─── Main Page ───────────────────────────────────────────────
 export default function BillingPage() {
   const qc = useQueryClient()
-  const { user } = useAuth()
+  const { user, profile } = useAuth()
+  const isAdmin = profile?.role === 'admin'
   const { lang } = useLang()
   const [searchParams] = useSearchParams()
   const preJobId      = searchParams.get('job')      || ''
@@ -572,6 +574,7 @@ export default function BillingPage() {
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
   const [showForm, setShowForm] = useState(!!preJobId)
+  const [deletingInvoice, setDeletingInvoice] = useState(null)
 
   const { data: invoices = [], isLoading } = useQuery({
     queryKey: ['invoices', statusFilter],
@@ -601,13 +604,7 @@ export default function BillingPage() {
       return { invoice: invObj, pipeResult }
     },
     onSuccess: ({ pipeResult }) => {
-      qc.invalidateQueries({ queryKey: ['invoices'] })
-      qc.invalidateQueries({ queryKey: ['jobs'] })
-      qc.invalidateQueries({ queryKey: ['job'] })
-      qc.invalidateQueries({ queryKey: ['dashboard-summary'] })
-      qc.invalidateQueries({ queryKey: ['all-vehicle-stock'] })
-      qc.invalidateQueries({ queryKey: ['vehicle-pipe-stock'] })
-      qc.invalidateQueries({ queryKey: ['pipe-transactions'] })
+      invalidateInvoiceRelatedQueries(qc)
 
       const deductedCount = pipeResult?.deducted?.length || 0
       const pipeErrors = pipeResult?.errors || []
@@ -621,6 +618,19 @@ export default function BillingPage() {
       setShowForm(false)
     },
     onError: (e) => toast.error(e.message || 'Failed to create invoice'),
+  })
+
+  const deleteInvoice = useMutation({
+    mutationFn: (inv) => billingApi.delete(inv.id),
+    onSuccess: ({ data }, inv) => {
+      invalidateInvoiceRelatedQueries(qc)
+      const extras = []
+      if (data?.deleted_payments_count > 0) extras.push(`${data.deleted_payments_count} linked payment(s) removed`)
+      if (data?.restored_pipes_count > 0) extras.push(`${data.restored_pipes_count} pipe item(s) restored`)
+      toast.success(`Invoice ${inv?.invoice_number || ''} deleted${extras.length ? ` · ${extras.join(', ')}` : ''}`)
+      setDeletingInvoice(null)
+    },
+    onError: (e) => toast.error(e.message || 'Failed to delete invoice'),
   })
 
   const filtered = invoices.filter(inv => {
@@ -685,10 +695,29 @@ export default function BillingPage() {
                         {Number(inv.total_depth_ft) > 0 && <span className="text-xs text-blue-600">{formatDepth(inv.total_depth_ft)}</span>}
                       </div>
                     </div>
-                    <div className="text-right shrink-0">
-                      <p className="text-lg font-bold">{formatCurrency(inv.final_amount)}</p>
-                      {Number(inv.balance_due) > 0 && <p className="text-xs text-red-600">{lang === 'hi' ? 'बकाया:' : lang === 'hl' ? 'Baaki:' : 'Due:'} {formatCurrency(inv.balance_due)}</p>}
-                      <ChevronRight className="h-4 w-4 ml-auto text-muted-foreground mt-1" />
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div className="text-right">
+                        <p className="text-lg font-bold">{formatCurrency(inv.final_amount)}</p>
+                        {Number(inv.balance_due) > 0 && <p className="text-xs text-red-600">{lang === 'hi' ? 'बकाया:' : lang === 'hl' ? 'Baaki:' : 'Due:'} {formatCurrency(inv.balance_due)}</p>}
+                        <ChevronRight className="h-4 w-4 ml-auto text-muted-foreground mt-1" />
+                      </div>
+                      {isAdmin && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          aria-label={`Delete ${inv.invoice_number}`}
+                          title={`Delete ${inv.invoice_number}`}
+                          className="h-8 w-8 text-muted-foreground hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
+                          onClick={(e) => {
+                            e.preventDefault()
+                            e.stopPropagation()
+                            setDeletingInvoice(inv)
+                          }}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      )}
                     </div>
                   </CardContent>
                 </Card>
@@ -713,6 +742,17 @@ export default function BillingPage() {
           </div>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(deletingInvoice)}
+        onOpenChange={(open) => { if (!open) setDeletingInvoice(null) }}
+        title={`Delete ${deletingInvoice?.invoice_number || 'Invoice'}?`}
+        description={`Permanently delete invoice ${deletingInvoice?.invoice_number || ''} (${formatCurrency(deletingInvoice?.final_amount || 0)}) from Billing, Borewell Job, Customer Ledger, Vehicle Accounting, Dashboard, and Daily Ledger. Any linked payments will also be removed and deducted vehicle pipe stock restored.`}
+        confirmLabel="Delete Invoice"
+        variant="destructive"
+        loading={deleteInvoice.isPending}
+        onConfirm={() => deletingInvoice && deleteInvoice.mutate(deletingInvoice)}
+      />
     </div>
   )
 }

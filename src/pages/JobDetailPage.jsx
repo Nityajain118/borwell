@@ -1,10 +1,15 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { jobsApi, billingApi, vehiclesApi, driversApi } from '@/lib/api'
-import { calcSlabLineAmount, calcDrillingAmount, parseSlabs, validateSlabs } from '@/lib/drilling'
+import { jobsApi, billingApi, vehiclesApi, driversApi, invalidateInvoiceRelatedQueries } from '@/lib/api'
 import { formatDate, formatDepth, formatCurrency, todayLocalISO } from '@/lib/format'
 import LoadingSpinner from '@/components/LoadingSpinner'
+import ConfirmDialog from '@/components/ConfirmDialog'
+import JobMeasurementsEditor, {
+  createInitialMeasurements,
+  validateMeasurements,
+  buildMeasurementsPayload,
+} from '@/components/JobMeasurementsEditor'
 import { JobStatusBadge, InvoiceStatusBadge, BillingStatusBadge } from '@/components/StatusBadge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -13,13 +18,13 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Badge } from '@/components/ui/badge'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   ArrowLeft, Edit2, Truck, User, MapPin, Calendar,
   Ruler, Droplets, FileText, Package, Plus, CheckCircle2,
   AlertCircle, ChevronRight, Send, Wrench, Trash2
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { useAuth } from '@/contexts/AuthContext'
 import { useLang } from '@/contexts/LangContext'
 import { t } from '@/lib/i18n'
 
@@ -81,381 +86,54 @@ function AssignVehicleDialog({ open, onClose, job, vehicles, drivers, onSave, lo
   )
 }
 
-// ─── Slab calculation helper ──────────────────────────────────
-// (Centralized in src/lib/drilling.js — imported above)
-
-const DEFAULT_MATERIALS = [
-  { name: 'Depth',      qty: '', unit: 'ft',  rate: '', amount: '' }, // always auto-synced from Rate & Charges
-  { name: 'Recutting',  qty: '', unit: 'ft',  rate: '', amount: '' },
-  { name: 'Flushing',   qty: '', unit: 'ft',  rate: '', amount: '' },
-  { name: 'Welding',    qty: '', unit: 'nos', rate: '', amount: '' },
-  { name: 'Filter',     qty: '', unit: 'nos', rate: '', amount: '' },
-  { name: 'PVC 8"',     qty: '', unit: 'ft',  rate: '', amount: '' },
-  { name: 'PVC 9"',     qty: '', unit: 'ft',  rate: '', amount: '' },
-  { name: 'MS 8/9"',    qty: '', unit: 'ft',  rate: '', amount: '' },
-  { name: 'MS 6"',      qty: '', unit: 'ft',  rate: '', amount: '' },
-  { name: 'MS 6.5"',    qty: '', unit: 'ft',  rate: '', amount: '' },
-  { name: 'Casing',     qty: '', unit: 'ft',  rate: '', amount: '' },
-  { name: 'Additional', qty: '', unit: 'nos', rate: '', amount: '' },
-]
-
-// ─── Helpers for Depth row (auto-synced with Rate & Charges) ──
-function isDepthRow(item) {
-  const n = (item.name || '').toLowerCase().trim()
-  return n === 'depth' || n.startsWith('drill')
-}
-
-// Ensure Depth row is always at index 0; add it if missing.
-function normalizeLineItems(savedItems) {
-  if (!savedItems || savedItems.length === 0) return DEFAULT_MATERIALS.map(m => ({ ...m }))
-  const depthIdx = savedItems.findIndex(it => isDepthRow(it))
-  if (depthIdx === -1) {
-    // No depth row — prepend a blank one
-    return [{ name: 'Depth', qty: '', unit: 'ft', rate: '', amount: '' }, ...savedItems]
-  }
-  if (depthIdx === 0) return [...savedItems]
-  // Move depth row to front
-  const result = [...savedItems]
-  const [depthRow] = result.splice(depthIdx, 1)
-  return [depthRow, ...result]
-}
-
-// ─── Drilling Details Modal (tabbed) ─────────────────────────
+// ─── Drilling Details Modal (reuses shared JobMeasurementsEditor) ────────────
 function DrillDetailsModal({ open, onClose, job, onSave, loading, markComplete }) {
   const { lang } = useLang()
-  // Tab 1: Drilling Info
-  const [drillingStartDate, setDrillingStartDate] = useState(job?.drilling_start_date || '')
-  const [completionDate, setCompletionDate] = useState(job?.completion_date || todayLocalISO())
-  const [totalDepth, setTotalDepth] = useState(job?.total_depth_ft || '')
-  const [waterDepth, setWaterDepth] = useState(job?.water_depth_ft || '')
-  const [casingDepth, setCasingDepth] = useState(job?.casing_depth_ft || '')
-  const [notes, setNotes] = useState(job?.notes || '')
+  const [measurements, setMeasurements] = useState(() => createInitialMeasurements(job, todayLocalISO()))
 
-  // Tab 2: Rate & Charges
-  const [rateMode, setRateMode] = useState(job?.drilling_rate_mode || 'single')
-  const [singleRate, setSingleRate] = useState(job?.drilling_rate || '')
-  const [manualAmount, setManualAmount] = useState(job?.drilling_amount || '')
-  const [slabs, setSlabs] = useState(() => parseSlabs(job?.rate_slabs))
-
-  // Tab 3: Materials
-  const [lineItems, setLineItems] = useState(() => {
-    try { return normalizeLineItems(job?.materials ? JSON.parse(job.materials) : null) }
-    catch { return DEFAULT_MATERIALS.map(m => ({ ...m })) }
-  })
-  const [discount, setDiscount] = useState(job?.discount || '')
-
-  // Derived calculations
-  const depth = parseFloat(totalDepth) || 0
-  const drillingAmount = calcDrillingAmount({
-    rateMode,
-    depth,
-    singleRate,
-    slabs,
-    manualAmount,
-  })
-  const slabErrors = rateMode === 'slabs' ? validateSlabs(slabs) : []
-
-  // Depth row is always valued at drillingAmount (from Rate & Charges) — never qty×rate.
-  // All other material rows use qty×rate.
-  const materialsSubtotal = lineItems
-    .filter(item => !isDepthRow(item))
-    .reduce((s, item) => s + (parseFloat(item.qty) || 0) * (parseFloat(item.rate) || 0), 0)
-  const grandTotal = drillingAmount + materialsSubtotal - (parseFloat(discount) || 0)
-
-  // Slab helpers
-  function updateSlab(idx, key, val) {
-    setSlabs(prev => prev.map((s, i) => i === idx ? { ...s, [key]: val } : s))
-  }
-  function addSlab() { setSlabs(prev => [...prev, { from: '', to: '', rate: '' }]) }
-  function removeSlab(idx) { setSlabs(prev => prev.filter((_, i) => i !== idx)) }
-
-  // Material helpers
-  function updateItem(idx, key, val) {
-    setLineItems(prev => prev.map((item, i) => i === idx ? { ...item, [key]: val } : item))
-  }
-  function addItem() { setLineItems(prev => [...prev, { name: '', qty: '', unit: '', rate: '' }]) }
-  function removeItem(idx) { setLineItems(prev => prev.filter((_, i) => i !== idx)) }
+  useEffect(() => {
+    if (open) setMeasurements(createInitialMeasurements(job, todayLocalISO()))
+  }, [open, job])
 
   function handleSave() {
-    if (markComplete && !totalDepth) { toast.error('Total depth is required to mark as completed'); return }
-
-    // Always sync the Depth row with Rate & Charges before saving so the
-    // persisted JSON stays consistent (BillingPage re-derives drilling from
-    // job.drilling_amount / rate_slabs, but keeping materials in sync avoids
-    // confusion when the job is viewed later).
-    const normalizedItems = lineItems.map(item => {
-      if (!isDepthRow(item)) return item
-      if (rateMode === 'single') {
-        return { ...item, name: 'Depth', qty: String(depth || ''), unit: 'ft', rate: String(parseFloat(singleRate) || ''), amount: String(drillingAmount) }
-      }
-      if (rateMode === 'slabs') {
-        // Store effective average rate for reference; actual breakdown lives in rate_slabs
-        const effectiveRate = depth > 0 ? drillingAmount / depth : 0
-        return { ...item, name: 'Depth', qty: String(depth || ''), unit: 'ft', rate: String(Number(effectiveRate.toFixed(4))), amount: String(drillingAmount) }
-      }
-      // manual mode
-      return { ...item, name: 'Depth', qty: '1', unit: 'job', rate: String(drillingAmount), amount: String(drillingAmount) }
-    })
+    const errMsg = validateMeasurements(measurements, { requireDepth: Boolean(markComplete) })
+    if (errMsg) { toast.error(errMsg); return }
 
     onSave({
-      drilling_start_date: drillingStartDate || null,
-      completion_date:     completionDate || null,
-      total_depth_ft:      totalDepth  ? parseFloat(totalDepth)  : null,
-      water_depth_ft:      waterDepth  ? parseFloat(waterDepth)  : null,
-      casing_depth_ft:     casingDepth ? parseFloat(casingDepth) : null,
-      notes,
-      drilling_rate_mode:  rateMode,
-      drilling_rate:       parseFloat(singleRate) || null,
-      drilling_amount:     drillingAmount || null,
-      rate_slabs:          JSON.stringify(slabs),
-      materials:           JSON.stringify(normalizedItems),
-      discount:            parseFloat(discount) || 0,
+      ...buildMeasurementsPayload(measurements, { includeNotes: true }),
       ...(markComplete ? { status: 'completed' } : {}),
     })
   }
+
+  const rawTitle = markComplete ? t('complete_borewell_enter_details', lang) : t('update_drilling_details', lang)
+  const modalTitle =
+    rawTitle === 'complete_borewell_enter_details'
+      ? 'Complete Borewell — Enter Measurements'
+      : rawTitle === 'update_drilling_details'
+        ? 'Update Drilling Measurements'
+        : rawTitle
 
   return (
     <Dialog open={open} onOpenChange={onClose}>
       <DialogContent className="max-w-3xl max-h-[90vh] flex flex-col">
         <DialogHeader>
-          <DialogTitle>{markComplete ? t('complete_borewell_enter_details', lang) : t('update_drilling_details', lang)}</DialogTitle>
+          <DialogTitle>{modalTitle}</DialogTitle>
         </DialogHeader>
 
         {markComplete && (
-          <div className="rounded-md bg-green-50 border border-green-200 px-3 py-2 text-sm text-green-700">
+          <div className="rounded-md bg-green-50 dark:bg-green-950/40 border border-green-200 dark:border-green-900 px-3 py-2 text-sm text-green-700 dark:text-green-300">
             Enter the final drilling measurements before marking as Completed.
           </div>
         )}
 
         <div className="flex-1 overflow-y-auto">
-          <Tabs defaultValue="drilling" className="w-full">
-            <TabsList className="w-full mb-4">
-              <TabsTrigger value="drilling" className="flex-1">{t('drilling_info', lang)}</TabsTrigger>
-              <TabsTrigger value="rates" className="flex-1">{t('rate_charges', lang)}</TabsTrigger>
-              <TabsTrigger value="materials" className="flex-1">{t('materials', lang)}</TabsTrigger>
-            </TabsList>
-
-            {/* ── Tab 1: Drilling Info ── */}
-            <TabsContent value="drilling" className="space-y-4 px-1">
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-1">
-                  <Label>{t('drilling_start_date', lang)}</Label>
-                  <Input type="date" value={drillingStartDate} onChange={e => setDrillingStartDate(e.target.value)} />
-                </div>
-                <div className="space-y-1">
-                  <Label>{t('completion_date', lang)}</Label>
-                  <Input type="date" value={completionDate} onChange={e => setCompletionDate(e.target.value)} />
-                </div>
-                <div className="space-y-1">
-                  <Label>Total Drilling Depth (ft) {markComplete && <span className="text-red-500">*</span>}</Label>
-                  <Input type="number" step="0.01" value={totalDepth} onChange={e => setTotalDepth(e.target.value)} placeholder="e.g. 300" />
-                </div>
-                <div className="space-y-1">
-                  <Label>{t('water_found_depth', lang)}</Label>
-                  <Input type="number" step="0.01" value={waterDepth} onChange={e => setWaterDepth(e.target.value)} placeholder="Depth" />
-                </div>
-                <div className="space-y-1">
-                  <Label>{t('casing_depth', lang)}</Label>
-                  <Input type="number" step="0.01" value={casingDepth} onChange={e => setCasingDepth(e.target.value)} />
-                </div>
-              </div>
-              <div className="space-y-1">
-                <Label>Notes</Label>
-                <Textarea value={notes} onChange={e => setNotes(e.target.value)} rows={3} />
-              </div>
-            </TabsContent>
-
-            {/* ── Tab 2: Rate & Charges ── */}
-            <TabsContent value="rates" className="space-y-4 px-1">
-              <div className="space-y-1">
-                <Label>{t('rate_mode', lang)}</Label>
-                <div className="flex gap-2">
-                  {[['single', t('single_rate', lang)], ['slabs', t('multiple_slabs', lang)], ['manual', t('manual_amount', lang)]].map(([val, label]) => (
-                    <button key={val} type="button"
-                      onClick={() => setRateMode(val)}
-                      className={`flex-1 px-3 py-2 rounded-md border text-sm font-medium transition-colors ${rateMode === val ? 'border-primary bg-primary/10 text-primary' : 'border-input bg-background hover:bg-muted'}`}>
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {rateMode === 'single' && (
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="space-y-1">
-                    <Label>{t('total_depth', lang)} (ft)</Label>
-                    <Input type="number" step="0.01" value={totalDepth} onChange={e => setTotalDepth(e.target.value)} placeholder="From Drilling Info tab" />
-                  </div>
-                  <div className="space-y-1">
-                    <Label>{t('rate_per_ft', lang)} (₹)</Label>
-                    <Input type="number" step="0.01" value={singleRate} onChange={e => setSingleRate(e.target.value)} placeholder="e.g. 150" />
-                  </div>
-                </div>
-              )}
-
-              {rateMode === 'slabs' && (
-                <div className="space-y-3">
-                  {/* Depth input directly in Rate & Charges tab */}
-                  <div className="flex items-center gap-3 rounded-md bg-muted/50 border px-3 py-2">
-                    <span className="text-sm font-medium whitespace-nowrap">Drilling Depth (ft):</span>
-                    <Input
-                      type="number"
-                      step="0.01"
-                      value={totalDepth}
-                      onChange={e => setTotalDepth(e.target.value)}
-                      placeholder="Enter total depth"
-                      className="h-8 w-36"
-                    />
-                    {depth <= 0 && (
-                      <span className="text-xs text-amber-600">⚠ Enter depth to see slab amounts</span>
-                    )}
-                  </div>
-
-                  {/* Validation errors */}
-                  {slabErrors.length > 0 && (
-                    <div className="rounded-md bg-red-50 border border-red-200 px-3 py-2 space-y-0.5">
-                      {slabErrors.map((err, i) => (
-                        <p key={i} className="text-xs text-red-600">⚠ {err}</p>
-                      ))}
-                    </div>
-                  )}
-
-                  <div className="grid grid-cols-4 gap-2 text-xs font-medium text-muted-foreground px-1">
-                    <span>{t('from_ft', lang)}</span><span>{t('to_ft', lang)}</span><span>{t('rate_ft', lang)} (₹)</span><span>{t('amount', lang)} (₹)</span>
-                  </div>
-                  {slabs.map((slab, idx) => {
-                    const from = parseFloat(slab.from) ?? 0
-                    const to   = parseFloat(slab.to)   ?? 0
-                    const rate = parseFloat(slab.rate) ?? 0
-                    // Use centralized slab line calculator
-                    const amt = calcSlabLineAmount(from, to, rate, depth > 0 ? depth : to)
-                    const isPartial = depth > 0 && depth > from && depth < to
-                    return (
-                      <div key={idx} className="grid grid-cols-4 gap-2 items-center">
-                        <Input type="number" step="0.01" value={slab.from} onChange={e => updateSlab(idx, 'from', e.target.value)} placeholder="0" />
-                        <Input type="number" step="0.01" value={slab.to} onChange={e => updateSlab(idx, 'to', e.target.value)} placeholder="100" />
-                        <Input type="number" step="0.01" value={slab.rate} onChange={e => updateSlab(idx, 'rate', e.target.value)} placeholder="150" />
-                        <div className="flex items-center gap-1">
-                          <span className={`text-sm font-medium flex-1 ${isPartial ? 'text-amber-600' : ''}`}>
-                            ₹{amt.toFixed(2)}
-                            {isPartial && <span className="text-xs ml-1">(partial)</span>}
-                          </span>
-                          {slabs.length > 1 && (
-                            <button type="button" onClick={() => removeSlab(idx)} className="text-red-500 hover:text-red-700">
-                              <Trash2 className="h-4 w-4" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    )
-                  })}
-                  <Button type="button" variant="outline" size="sm" onClick={addSlab}>
-                    <Plus className="h-4 w-4 mr-1" />{t('add_slab', lang)}
-                  </Button>
-                </div>
-              )}
-
-              {rateMode === 'manual' && (
-                <div className="space-y-1">
-                  <Label>{t('custom_drilling_amount', lang)} (₹)</Label>
-                  <Input type="number" step="0.01" value={manualAmount} onChange={e => setManualAmount(e.target.value)} placeholder="Enter total amount" />
-                </div>
-              )}
-
-              <div className="rounded-lg bg-blue-50 border border-blue-200 px-4 py-3 flex items-center justify-between">
-                <span className="text-sm font-medium text-blue-700">{t('drilling_amount', lang)}</span>
-                <span className="text-lg font-bold text-blue-800">₹{drillingAmount.toFixed(2)}</span>
-              </div>
-            </TabsContent>
-
-            {/* ── Tab 3: Materials ── */}
-            <TabsContent value="materials" className="space-y-4 px-1">
-              {/* Info banner */}
-              <div className="rounded-md bg-blue-50 border border-blue-200 px-3 py-2 text-xs text-blue-700">
-                💡 <strong>Depth</strong> is auto-calculated from Rate &amp; Charges tab ({rateMode === 'slabs' ? 'Multiple Slabs' : rateMode === 'manual' ? 'Manual Amount' : 'Single Rate'}).
-                Enter quantities and rates for pipes, services and other materials below.
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b">
-                      <th className="text-left pb-2 font-medium text-muted-foreground">{t('item_name', lang)}</th>
-                      <th className="text-left pb-2 font-medium text-muted-foreground w-20">{t('qty_ft', lang)}</th>
-                      <th className="text-left pb-2 font-medium text-muted-foreground w-20">{t('unit', lang)}</th>
-                      <th className="text-left pb-2 font-medium text-muted-foreground w-24">{t('rate', lang)} (₹)</th>
-                      <th className="text-left pb-2 font-medium text-muted-foreground w-24">{t('amount', lang)} (₹)</th>
-                      <th className="w-8"></th>
-                    </tr>
-                  </thead>
-                  <tbody className="space-y-1">
-                    {lineItems.map((item, idx) => {
-                      const isDepth = isDepthRow(item)
-                      // Depth row is ALWAYS drillingAmount — never qty×rate
-                      const amt = isDepth
-                        ? drillingAmount
-                        : (parseFloat(item.qty) || 0) * (parseFloat(item.rate) || 0)
-                      return (
-                        <tr key={idx} className={`border-b border-muted/50 ${isDepth ? 'bg-blue-50/50 dark:bg-blue-900/10' : ''}`}>
-                          <td className="py-1 pr-2">
-                            {isDepth
-                              ? <span className="text-sm font-semibold pl-2 text-blue-700 flex items-center gap-1">
-                                  Depth <span className="text-xs font-normal text-blue-500">(auto)</span>
-                                </span>
-                              : <Input value={item.name} onChange={e => updateItem(idx, 'name', e.target.value)} placeholder="Item name" className="h-8" />
-                            }
-                          </td>
-                          <td className="py-1 pr-2">
-                            {isDepth
-                              ? <span className="text-sm pl-2 text-muted-foreground">{totalDepth || '—'}</span>
-                              : <Input type="number" step="0.01" value={item.qty} onChange={e => updateItem(idx, 'qty', e.target.value)} placeholder="0" className="h-8" />
-                            }
-                          </td>
-                          <td className="py-1 pr-2">
-                            {isDepth
-                              ? <span className="text-sm pl-2 text-muted-foreground">ft</span>
-                              : <Input value={item.unit} onChange={e => updateItem(idx, 'unit', e.target.value)} placeholder="ft" className="h-8" />
-                            }
-                          </td>
-                          <td className="py-1 pr-2">
-                            {isDepth
-                              ? <span className="text-xs pl-2 text-blue-500 italic">↑ Rate &amp; Charges</span>
-                              : <Input type="number" step="0.01" value={item.rate} onChange={e => updateItem(idx, 'rate', e.target.value)} placeholder="0" className="h-8" />
-                            }
-                          </td>
-                          <td className="py-1 pr-2">
-                            <span className={`font-medium ${isDepth ? 'text-blue-700' : ''}`}>₹{amt.toFixed(2)}</span>
-                          </td>
-                          <td className="py-1">
-                            {!isDepth && (
-                              <button type="button" onClick={() => removeItem(idx)} className="text-red-400 hover:text-red-600">
-                                <Trash2 className="h-4 w-4" />
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </div>
-
-              <Button type="button" variant="outline" size="sm" onClick={addItem}>
-                <Plus className="h-4 w-4 mr-1" />{t('add_row', lang)}
-              </Button>
-
-              <div className="flex items-center gap-4 justify-end">
-                <div className="flex items-center gap-2">
-                  <Label className="whitespace-nowrap">{t('discount', lang)} (₹)</Label>
-                  <Input type="number" step="0.01" value={discount} onChange={e => setDiscount(e.target.value)} placeholder="0" className="w-32" />
-                </div>
-              </div>
-
-              <div className="rounded-lg bg-green-50 border border-green-200 px-4 py-3 flex items-center justify-between">
-                <span className="text-sm font-medium text-green-700">{t('grand_total', lang)}</span>
-                <span className="text-lg font-bold text-green-800">₹{grandTotal.toFixed(2)}</span>
-              </div>
-            </TabsContent>
-          </Tabs>
+          <JobMeasurementsEditor
+            value={measurements}
+            onChange={setMeasurements}
+            showNotes={true}
+            requireDepth={Boolean(markComplete)}
+            defaultTab="drilling"
+          />
         </div>
 
         <DialogFooter className="mt-4 border-t pt-4">
@@ -498,6 +176,8 @@ function StatusDialog({ open, onClose, job, onSave, loading }) {
 // ─── Main Page ─────────────────────────────────────────────────
 export default function JobDetailPage() {
   const { lang } = useLang()
+  const { profile } = useAuth()
+  const isAdmin  = profile?.role === 'admin'
   const { id }   = useParams()
   const navigate = useNavigate()
   const qc       = useQueryClient()
@@ -506,6 +186,7 @@ export default function JobDetailPage() {
   const [showDrillDetails, setShowDrillDetails]     = useState(false)
   const [showMarkComplete, setShowMarkComplete]     = useState(false)
   const [showStatusDialog, setShowStatusDialog]     = useState(false)
+  const [deletingInvoice, setDeletingInvoice]       = useState(null)
 
   const { data: job, isLoading } = useQuery({
     queryKey: ['job', id],
@@ -534,6 +215,19 @@ export default function JobDetailPage() {
       setShowStatusDialog(false)
     },
     onError: (e) => toast.error(e.message || 'Update failed'),
+  })
+
+  const deleteInvoice = useMutation({
+    mutationFn: (inv) => billingApi.delete(inv.id),
+    onSuccess: ({ data }, inv) => {
+      invalidateInvoiceRelatedQueries(qc)
+      const extras = []
+      if (data?.deleted_payments_count > 0) extras.push(`${data.deleted_payments_count} linked payment(s) removed`)
+      if (data?.restored_pipes_count > 0) extras.push(`${data.restored_pipes_count} pipe item(s) restored`)
+      toast.success(`Invoice ${inv?.invoice_number || ''} deleted${extras.length ? ` · ${extras.join(', ')}` : ''}`)
+      setDeletingInvoice(null)
+    },
+    onError: (e) => toast.error(e.message || 'Failed to delete invoice'),
   })
 
   if (isLoading) return <LoadingSpinner />
@@ -768,8 +462,8 @@ export default function JobDetailPage() {
           <CardHeader><CardTitle className="text-base flex items-center gap-2"><FileText className="h-4 w-4" />Invoice</CardTitle></CardHeader>
           <CardContent className="space-y-2">
             {invoices.map(inv => (
-              <Link key={inv.id} to={`/billing/${inv.id}`}>
-                <div className="flex items-center justify-between p-3 rounded-lg bg-muted/30 hover:bg-muted/50 cursor-pointer">
+              <div key={inv.id} className="flex items-center gap-2 rounded-lg bg-muted/30 hover:bg-muted/50 transition-colors pr-2">
+                <Link to={`/billing/${inv.id}`} className="flex-1 flex items-center justify-between p-3 min-w-0">
                   <div>
                     <p className="font-semibold">{inv.invoice_number}</p>
                     <p className="text-sm text-muted-foreground">{formatDate(inv.invoice_date)}</p>
@@ -778,8 +472,21 @@ export default function JobDetailPage() {
                     <p className="font-bold">{formatCurrency(inv.final_amount)}</p>
                     <InvoiceStatusBadge status={inv.status} />
                   </div>
-                </div>
-              </Link>
+                </Link>
+                {isAdmin && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label={`Delete ${inv.invoice_number}`}
+                    title={`Delete ${inv.invoice_number}`}
+                    className="h-8 w-8 shrink-0 text-muted-foreground hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
+                    onClick={() => setDeletingInvoice(inv)}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </Button>
+                )}
+              </div>
             ))}
           </CardContent>
         </Card>
@@ -825,6 +532,17 @@ export default function JobDetailPage() {
         job={job}
         onSave={(data) => updateJob.mutate(data)}
         loading={updateJob.isPending}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deletingInvoice)}
+        onOpenChange={(open) => { if (!open) setDeletingInvoice(null) }}
+        title={`Delete ${deletingInvoice?.invoice_number || 'Invoice'}?`}
+        description={`Permanently delete invoice ${deletingInvoice?.invoice_number || ''} (${formatCurrency(deletingInvoice?.final_amount || 0)}) from this Job, Billing, Customer Ledger, Vehicle Accounting, Dashboard, and Daily Ledger. Any linked payments will also be removed and deducted vehicle pipe stock restored.`}
+        confirmLabel="Delete Invoice"
+        variant="destructive"
+        loading={deleteInvoice.isPending}
+        onConfirm={() => deletingInvoice && deleteInvoice.mutate(deletingInvoice)}
       />
     </div>
   )

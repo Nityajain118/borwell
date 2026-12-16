@@ -2,7 +2,14 @@ import React, { useState, useMemo } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { jobsApi, customersApi, vehiclesApi, driversApi } from '@/lib/api'
-import { formatDate, formatDepth, todayLocalISO } from '@/lib/format'
+import { formatDate, formatDepth, formatCurrency, todayLocalISO } from '@/lib/format'
+import JobMeasurementsEditor, {
+  createInitialMeasurements,
+  computeMeasurementTotals,
+  hasAnyMeasurementInput,
+  validateMeasurements,
+  buildMeasurementsPayload,
+} from '@/components/JobMeasurementsEditor'
 import PageHeader from '@/components/PageHeader'
 import SearchInput from '@/components/SearchInput'
 import LoadingSpinner from '@/components/LoadingSpinner'
@@ -14,7 +21,7 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Card, CardContent } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
-import { Wrench, Plus, ChevronRight, MapPin, Calendar, Truck, User, AlertCircle } from 'lucide-react'
+import { Wrench, Plus, ChevronRight, MapPin, Calendar, Truck, User, AlertCircle, Ruler } from 'lucide-react'
 import { toast } from 'sonner'
 import { useLang } from '@/contexts/LangContext'
 import { t } from '@/lib/i18n'
@@ -31,6 +38,8 @@ const STATUS_OPTIONS = [
   { value: 'fully_paid',        label: 'Fully Paid'        },
   { value: 'cancelled',         label: 'Cancelled'         },
 ]
+
+const COMPLETED_STATUSES = ['completed', 'invoice_generated', 'partially_paid', 'fully_paid']
 
 // ─── Add New Borewell Form ────────────────────────────────────
 function AddBoewellForm({ onSave, onCancel, loading, customers, vehicles, drivers }) {
@@ -56,11 +65,32 @@ function AddBoewellForm({ onSave, onCancel, loading, customers, vehicles, driver
     notes:          '',
   })
 
+  const [measurements, setMeasurements] = useState(() => createInitialMeasurements(null, today))
+  const [completionDateTouched, setCompletionDateTouched] = useState(false)
+
   const [customerSearch, setCustomerSearch] = useState('')
   const [showDropdown, setShowDropdown]     = useState(false)
   const [mobileExists, setMobileExists]     = useState(null) // existing customer if mobile matches
 
-  const set = (k, v) => setForm(f => ({ ...f, [k]: v }))
+  const set = (k, v) => {
+    setForm(f => ({ ...f, [k]: v }))
+    if (k === 'job_date' && !completionDateTouched) {
+      setMeasurements(m => ({ ...m, completionDate: v || today }))
+    }
+  }
+
+  function handleMeasurementsChange(next) {
+    if (next.completionDate !== measurements.completionDate) {
+      setCompletionDateTouched(true)
+    }
+    setMeasurements(next)
+  }
+
+  const showMeasurements = COMPLETED_STATUSES.includes(form.status)
+  const { depth: measDepth, grandTotal: measTotal } = useMemo(
+    () => computeMeasurementTotals(measurements),
+    [measurements]
+  )
 
   // Filter customers for dropdown
   const matchedCustomers = useMemo(() => {
@@ -132,8 +162,33 @@ function AddBoewellForm({ onSave, onCancel, loading, customers, vehicles, driver
     }
     if (!form.job_date) { toast.error('Booking date is required'); return }
 
+    let measurementFields = {
+      total_depth_ft:      null,
+      water_depth_ft:      null,
+      casing_depth_ft:     null,
+      drilling_start_date: null,
+      completion_date:     null,
+      drilling_rate_mode:  'single',
+      drilling_rate:       null,
+      drilling_amount:     null,
+      rate_slabs:          null,
+      materials:           null,
+      discount:            0,
+    }
+
+    if (showMeasurements) {
+      const mErr = validateMeasurements(measurements, { requireDepth: false })
+      if (mErr) { toast.error(mErr); return }
+      if (hasAnyMeasurementInput(measurements)) {
+        measurementFields = buildMeasurementsPayload(measurements, { includeNotes: false })
+      } else {
+        measurementFields.completion_date = measurements.completionDate || form.job_date || today
+      }
+    }
+
     onSave({
       ...form,
+      ...measurementFields,
       driver_id:  form.driver_id  || null,
       vehicle_id: form.vehicle_id || null,
     })
@@ -262,6 +317,43 @@ function AddBoewellForm({ onSave, onCancel, loading, customers, vehicles, driver
           </select>
         </div>
       </div>
+
+      {/* ── Drilling Measurements (Quick Entry when Job Status is Completed) ── */}
+      {showMeasurements && (
+        <div className="rounded-lg border border-green-500/30 bg-green-500/[0.03] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Ruler className="h-4 w-4 text-green-600 dark:text-green-400" />
+              <div>
+                <p className="text-sm font-semibold leading-tight">Drilling Measurements &amp; Charges</p>
+                <p className="text-xs text-muted-foreground">Enter depth, rate, and materials now so this job is immediately ready for billing.</p>
+              </div>
+            </div>
+            {(measDepth > 0 || measTotal > 0) && (
+              <div className="flex items-center gap-2 text-xs font-semibold">
+                {measDepth > 0 && (
+                  <span className="px-2 py-0.5 rounded bg-blue-500/10 text-blue-600 dark:text-blue-400">
+                    {measDepth} ft
+                  </span>
+                )}
+                {measTotal > 0 && (
+                  <span className="px-2 py-0.5 rounded bg-green-500/10 text-green-600 dark:text-green-400">
+                    {formatCurrency(measTotal)}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+          <JobMeasurementsEditor
+            value={measurements}
+            onChange={handleMeasurementsChange}
+            showNotes={false}
+            requireDepth={false}
+            defaultTab="rates"
+          />
+        </div>
+      )}
+
       <div className="space-y-1">
         <Label>Notes</Label>
         <Textarea value={form.notes} onChange={e => set('notes', e.target.value)} placeholder="Additional notes about the borewell booking" rows={2} />
@@ -306,27 +398,38 @@ export default function JobsPage() {
         if (res.error) throw new Error(res.error.message)
         customerId = res.data.id
       }
-      // Create the job
+      // Create the job (including optional completion measurements when status is Completed)
       return jobsApi.create({
-        customer_id: customerId,
-        vehicle_id:  data.vehicle_id  || null,
-        driver_id:   data.driver_id   || null,
-        job_date:    data.job_date,
-        location:    data.location,
-        village:     data.village,
-        status:      data.status || 'pending',
-        notes:       data.notes,
-        // depth fields intentionally null at booking time
-        total_depth_ft:  null,
-        water_depth_ft:  null,
-        casing_depth_ft: null,
+        customer_id:         customerId,
+        vehicle_id:          data.vehicle_id  || null,
+        driver_id:           data.driver_id   || null,
+        job_date:            data.job_date,
+        location:            data.location,
+        village:             data.village,
+        status:              data.status || 'pending',
+        notes:               data.notes,
+        total_depth_ft:      data.total_depth_ft      ?? null,
+        water_depth_ft:      data.water_depth_ft      ?? null,
+        casing_depth_ft:     data.casing_depth_ft     ?? null,
+        drilling_start_date: data.drilling_start_date ?? null,
+        completion_date:     data.completion_date     ?? null,
+        drilling_rate_mode:  data.drilling_rate_mode  || 'single',
+        drilling_rate:       data.drilling_rate       ?? null,
+        drilling_amount:     data.drilling_amount     ?? null,
+        rate_slabs:          data.rate_slabs          ?? null,
+        materials:           data.materials           ?? null,
+        discount:            data.discount            ?? 0,
       })
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['jobs'] })
+      qc.invalidateQueries({ queryKey: ['jobs-all'] })
+      qc.invalidateQueries({ queryKey: ['vehicle-jobs'] })
+      qc.invalidateQueries({ queryKey: ['vehicles-summary'] })
       qc.invalidateQueries({ queryKey: ['customers-summary'] })
       qc.invalidateQueries({ queryKey: ['customers-list'] })
       qc.invalidateQueries({ queryKey: ['dashboard-summary'] })
+      qc.invalidateQueries({ queryKey: ['dashboard-recent-jobs'] })
       toast.success(lang === 'hi' ? 'बोरवेल बुकिंग बन गई' : lang === 'hl' ? 'Borewell booking ban gayi' : 'Borewell booking created successfully')
       setShowForm(false)
     },
@@ -395,7 +498,7 @@ export default function JobsPage() {
       )}
 
       <Dialog open={showForm} onOpenChange={setShowForm}>
-        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
           <DialogHeader><DialogTitle>{t('add_borewell', lang)}</DialogTitle></DialogHeader>
           <AddBoewellForm
             onSave={d => createJob.mutate(d)}
