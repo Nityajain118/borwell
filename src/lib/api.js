@@ -2043,7 +2043,7 @@ export const vehicleAccountingApi = {
     try {
       let q = supabase
         .from('invoices')
-        .select('*, customers(name, village, mobile), borewell_jobs(job_number, location, job_date), invoice_charges(*), payments(amount)')
+        .select('*, customers(name, village, mobile), borewell_jobs(job_number, location, job_date, total_depth_ft, drilling_rate_mode, drilling_rate, drilling_amount, rate_slabs), invoice_charges(*), payments(amount)')
         .eq('vehicle_id', vehicleId)
         .order('invoice_date', { ascending: false })
       if (filters.from) q = q.gte('invoice_date', filters.from)

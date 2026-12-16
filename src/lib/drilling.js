@@ -122,3 +122,194 @@ export function validateSlabs(slabs) {
   }
   return errors
 }
+
+// ─── Authoritative Depth × Rate Extraction & Formatting ──────────────────────
+// Strictly reads actual saved depth and rate (single or slabs) from the job
+// and/or invoice line_items snapshot.
+// NEVER divides total invoice amount by depth and NEVER treats material, pipe,
+// or additional charges as drilling depth/rate. Returns `available: false`
+// ("N/A") whenever actual depth or per-ft rate is missing.
+
+function fmtCleanNum(n) {
+  const num = Number(n)
+  if (!Number.isFinite(num)) return ''
+  return String(Number(num.toFixed(2)))
+}
+
+function fmtIndianAmount(val, supportsRupee = true) {
+  const num = Number(val || 0)
+  const formatted = Math.round(num).toLocaleString('en-IN')
+  return supportsRupee ? `₹${formatted}` : `Rs. ${formatted}`
+}
+
+function isDrillingLineItem(it) {
+  if (!it) return false
+  const name = String(it.name || '').trim().toLowerCase()
+  if (!name) return false
+  if (!/^(drilling|depth)(\s|$|[\d–\-:(])/.test(name)) return false
+  if (/(pipe|pvc|\bms\b|casing|filter|weld|flush|recut|manual|lump|extra|transport|motor|pump|cable)/i.test(name)) {
+    return false
+  }
+  const unit = String(it.unit || '').trim().toLowerCase()
+  if (unit && !['ft', 'ft.', 'feet', 'foot'].includes(unit)) return false
+  const qty = parseFloat(it.qty)
+  const rate = parseFloat(it.rate)
+  return Number.isFinite(qty) && qty > 0 && Number.isFinite(rate) && rate > 0
+}
+
+function parseInvoiceLineItems(raw) {
+  if (!raw) return []
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+function buildSlabsFromJob(job, fallbackDepth = 0) {
+  const slabs = parseSlabs(job?.rate_slabs)
+  const depth = parseFloat(job?.total_depth_ft) || parseFloat(fallbackDepth) || 0
+  const out = []
+  for (const slab of slabs) {
+    const from = parseFloat(slab.from ?? slab.from_ft)
+    const to   = parseFloat(slab.to ?? slab.to_ft)
+    const rate = parseFloat(slab.rate ?? slab.rate_ft)
+    if (!Number.isFinite(from) || !Number.isFinite(to) || !Number.isFinite(rate)) continue
+    if (to <= from || rate <= 0) continue
+    const effFrom = Math.max(from, 0)
+    const effTo   = depth > 0 ? Math.min(to, depth) : to
+    if (effTo <= effFrom) continue
+    const covered = Number((effTo - effFrom).toFixed(2))
+    const amount  = Number((covered * rate).toFixed(2))
+    if (amount > 0) {
+      out.push({ from: effFrom, to: effTo, qty: covered, rate, amount })
+    }
+  }
+  return out
+}
+
+/**
+ * Extract authentic drilling Depth × Rate details from an invoice (with joined
+ * `borewell_jobs`). Never fabricates values or divides total invoice by depth.
+ */
+export function extractJobDepthRate(invoice) {
+  if (!invoice) {
+    return { available: false, mode: 'na', depth: null, rate: null, amount: null, slabs: [] }
+  }
+
+  const job = invoice.borewell_jobs || null
+  const jobMode = String(job?.drilling_rate_mode || '').toLowerCase()
+  const drillingRows = parseInvoiceLineItems(invoice.line_items).filter(isDrillingLineItem)
+
+  // 1. Slab-rate jobs: prefer multi-row invoice snapshot if present, otherwise job.rate_slabs
+  if (jobMode === 'slabs') {
+    if (drillingRows.length >= 2) {
+      const slabs = drillingRows.map(it => {
+        const qty = Number(parseFloat(it.qty).toFixed(2))
+        const rate = Number(parseFloat(it.rate).toFixed(2))
+        return { qty, rate, amount: Number((qty * rate).toFixed(2)) }
+      })
+      const totalDepth = Number(slabs.reduce((s, x) => s + x.qty, 0).toFixed(2))
+      const totalAmt   = Number(slabs.reduce((s, x) => s + x.amount, 0).toFixed(2))
+      return { available: true, mode: 'slabs', depth: totalDepth, rate: null, amount: totalAmt, slabs }
+    }
+    const jobSlabs = buildSlabsFromJob(job, invoice.total_depth_ft)
+    if (jobSlabs.length === 1) {
+      const s = jobSlabs[0]
+      return { available: true, mode: 'single', depth: s.qty, rate: s.rate, amount: s.amount, slabs: [s] }
+    }
+    if (jobSlabs.length >= 2) {
+      const totalDepth = Number(jobSlabs.reduce((s, x) => s + x.qty, 0).toFixed(2))
+      const totalAmt   = Number(jobSlabs.reduce((s, x) => s + x.amount, 0).toFixed(2))
+      return { available: true, mode: 'slabs', depth: totalDepth, rate: null, amount: totalAmt, slabs: jobSlabs }
+    }
+  }
+
+  // 2. Explicit drilling row(s) recorded on the invoice line_items snapshot
+  if (drillingRows.length === 1) {
+    const qty  = Number(parseFloat(drillingRows[0].qty).toFixed(2))
+    const rate = Number(parseFloat(drillingRows[0].rate).toFixed(2))
+    const amount = Number((qty * rate).toFixed(2))
+    return { available: true, mode: 'single', depth: qty, rate, amount, slabs: [{ qty, rate, amount }] }
+  }
+  if (drillingRows.length >= 2) {
+    const slabs = drillingRows.map(it => {
+      const qty  = Number(parseFloat(it.qty).toFixed(2))
+      const rate = Number(parseFloat(it.rate).toFixed(2))
+      return { qty, rate, amount: Number((qty * rate).toFixed(2)) }
+    })
+    const totalDepth = Number(slabs.reduce((s, x) => s + x.qty, 0).toFixed(2))
+    const totalAmt   = Number(slabs.reduce((s, x) => s + x.amount, 0).toFixed(2))
+    return { available: true, mode: 'slabs', depth: totalDepth, rate: null, amount: totalAmt, slabs }
+  }
+
+  // 3. Job single-rate fields (when not manual lump-sum)
+  if (jobMode !== 'manual') {
+    const jDepth = parseFloat(job?.total_depth_ft)
+    const jRate  = parseFloat(job?.drilling_rate)
+    if (Number.isFinite(jDepth) && jDepth > 0 && Number.isFinite(jRate) && jRate > 0) {
+      const depth  = Number(jDepth.toFixed(2))
+      const rate   = Number(jRate.toFixed(2))
+      const amount = Number((depth * rate).toFixed(2))
+      return { available: true, mode: 'single', depth, rate, amount, slabs: [{ qty: depth, rate, amount }] }
+    }
+  }
+
+  // 4. Legacy direct invoice columns (total_depth_ft & rate_per_foot)
+  const iDepth = parseFloat(invoice.total_depth_ft)
+  const iRate  = parseFloat(invoice.rate_per_foot)
+  if (Number.isFinite(iDepth) && iDepth > 0 && Number.isFinite(iRate) && iRate > 0) {
+    const depth  = Number(iDepth.toFixed(2))
+    const rate   = Number(iRate.toFixed(2))
+    const amount = Number((depth * rate).toFixed(2))
+    return { available: true, mode: 'single', depth, rate, amount, slabs: [{ qty: depth, rate, amount }] }
+  }
+
+  // 5. Missing depth or per-ft rate -> display N/A (never fabricate)
+  return { available: false, mode: 'na', depth: null, rate: null, amount: null, slabs: [] }
+}
+
+/**
+ * Format an `extractJobDepthRate` object for UI, Excel, CSV, and PDF output.
+ * Pass `null` for non-job rows (e.g. Fuel / Other Expense) to render '—'.
+ */
+export function formatDepthRateDisplay(info, { supportsRupee = true } = {}) {
+  if (info === null || info === undefined) {
+    return { primary: '—', secondary: null, singleLine: '—', multiLine: '—', isNA: false, isDash: true }
+  }
+  if (!info.available) {
+    return { primary: 'N/A', secondary: null, singleLine: 'N/A', multiLine: 'N/A', isNA: true, isDash: false }
+  }
+
+  const rSym = supportsRupee ? '₹' : 'Rs.'
+
+  if (info.mode === 'single') {
+    const primary = `${fmtCleanNum(info.depth)} ft × ${rSym}${fmtCleanNum(info.rate)}/ft`
+    const secondary = `= ${fmtIndianAmount(info.amount, supportsRupee)}`
+    return {
+      primary,
+      secondary,
+      singleLine: `${primary} (${secondary})`,
+      multiLine: `${primary}\n${secondary}`,
+      isNA: false,
+      isDash: false,
+    }
+  }
+
+  // Multiple slabs
+  const slabText = info.slabs
+    .map(s => `${fmtCleanNum(s.qty)}×${rSym}${fmtCleanNum(s.rate)}`)
+    .join(' + ')
+  const totalStr = fmtIndianAmount(info.amount, supportsRupee)
+  const primary = `${fmtCleanNum(info.depth)} ft (Slabs)`
+  const secondary = `${slabText} = ${totalStr}`
+  return {
+    primary,
+    secondary,
+    singleLine: `${fmtCleanNum(info.depth)} ft: ${slabText} (= ${totalStr})`,
+    multiLine: `${primary}\n${slabText}\n= ${totalStr}`,
+    isNA: false,
+    isDash: false,
+  }
+}

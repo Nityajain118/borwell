@@ -17,6 +17,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { isIncomeMarkerExpense, isDeletedExpense } from './api'
+import { extractJobDepthRate } from './drilling'
 
 /**
  * Classify fuel entry into Diesel, Petrol, or unspecified Fuel based on actual
@@ -110,6 +111,7 @@ export function buildVehicleFullAccounting(
       partySub:       inv.customers?.village || null,
       reference:      inv.invoice_number || '—',
       isInvoiceRef:   Boolean(inv.invoice_number),
+      depthRate:      extractJobDepthRate(inv),
       // Separate accounting columns (null = not applicable -> display '—')
       jobAmount,
       svcComm,
@@ -164,6 +166,7 @@ export function buildVehicleFullAccounting(
       partySub:       f.fuel_suppliers?.name ? 'Petrol Pump' : null,
       reference:      fmtMode(f.payment_mode) || '—',
       isInvoiceRef:   false,
+      depthRate:      null,
       jobAmount:      null,
       svcComm:        null,
       pipeShare:      null,
@@ -201,6 +204,7 @@ export function buildVehicleFullAccounting(
       partySub:       null,
       reference:      fmtMode(e.payment_mode) || '—',
       isInvoiceRef:   false,
+      depthRate:      null,
       jobAmount:      null,
       svcComm:        null,
       pipeShare:      null,

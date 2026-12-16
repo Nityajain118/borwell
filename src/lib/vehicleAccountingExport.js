@@ -15,6 +15,7 @@
 
 import { formatCurrency, formatDate, todayLocalISO } from './format'
 import { escapeCSVCell, buildCSVContent, downloadCSVFile } from './exportUtils'
+import { extractJobDepthRate, formatDepthRateDisplay } from './drilling'
 import kushwahaLogoUrl from '@/assets/kushwaha-logo.png'
 
 const INR_EXCEL_FMT = '"₹"#,##,##0.00'
@@ -307,10 +308,12 @@ export function buildJobAccountingCSV({ invoices = [], summary = {}, meta = {} }
   ])
   out.push([])
   out.push([
+    'S.No.',
     'Date',
     'Customer Name',
     'Village',
     'Invoice Number',
+    'Depth × Rate',
     'Total Job Amount',
     'Service Commission',
     'Pipe Share',
@@ -318,23 +321,28 @@ export function buildJobAccountingCSV({ invoices = [], summary = {}, meta = {} }
     'Owner Share',
   ])
 
-  for (const inv of invoices) {
+  invoices.forEach((inv, idx) => {
+    const dr = formatDepthRateDisplay(extractJobDepthRate(inv))
     out.push([
+      idx + 1,
       formatDate(inv.invoice_date),
       inv.customers?.name || '—',
       inv.customers?.village || '—',
       inv.invoice_number || '—',
+      dr.singleLine,
       Number(inv.final_amount || 0),
       Number(inv.serviceCommission || 0),
       Number(inv.pipeShare || 0),
       Number(inv.totalCompanyShare || 0),
       Number(inv.vehicleOwnerShare || 0),
     ])
-  }
+  })
 
   out.push([
+    '',
     'Total',
     `${invoices.length} job${invoices.length === 1 ? '' : 's'}`,
+    '',
     '',
     '',
     Number(summary.totalInv || 0),
@@ -368,7 +376,7 @@ export async function buildJobAccountingExcelBuffer({ invoices = [], summary = {
   const { vehicleName = '', vehicleReg = '', periodLabel = 'All Time' } = meta
 
   // Title Row
-  ws.mergeCells('A1:I1')
+  ws.mergeCells('A1:K1')
   const titleCell = ws.getCell('A1')
   titleCell.value = 'KUSHWAHA BOREWELL — JOB ACCOUNTING REPORT'
   titleCell.font = { name: 'Calibri', size: 14, bold: true, color: { argb: 'FFFFFFFF' } }
@@ -377,7 +385,7 @@ export async function buildJobAccountingExcelBuffer({ invoices = [], summary = {
   ws.getRow(1).height = 28
 
   // Metadata Row
-  ws.mergeCells('A2:I2')
+  ws.mergeCells('A2:K2')
   const metaCell = ws.getCell('A2')
   metaCell.value = `Vehicle: ${vehicleName || '—'}   |   Reg. No.: ${vehicleReg || '—'}   |   Period: ${periodLabel}   |   Generated: ${formatDate(todayLocalISO())}`
   metaCell.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF334155' } }
@@ -387,7 +395,9 @@ export async function buildJobAccountingExcelBuffer({ invoices = [], summary = {
 
   // Summary Strip Row
   ws.getRow(4).values = [
+    '',
     `Total Jobs: ${summary.jobCount ?? invoices.length}`,
+    '',
     '',
     '',
     'Summary Totals:',
@@ -399,17 +409,20 @@ export async function buildJobAccountingExcelBuffer({ invoices = [], summary = {
   ]
   const sumRow = ws.getRow(4)
   sumRow.font = { name: 'Calibri', size: 10, bold: true }
-  for (let c = 5; c <= 9; c++) {
+  sumRow.getCell(6).alignment = { horizontal: 'right' }
+  for (let c = 7; c <= 11; c++) {
     sumRow.getCell(c).numFmt = INR_EXCEL_FMT
     sumRow.getCell(c).alignment = { horizontal: 'right' }
   }
 
   // Table Header Row (Row 6)
   const headers = [
+    'S.No.',
     'Date',
     'Customer Name',
     'Village',
     'Invoice Number',
+    'Depth × Rate',
     'Total Job Amount',
     'Service Commission',
     'Pipe Share',
@@ -422,7 +435,10 @@ export async function buildJobAccountingExcelBuffer({ invoices = [], summary = {
   headerRow.eachCell((cell, colNumber) => {
     cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } }
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: `FF${NAVY_HEX}` } }
-    cell.alignment = { vertical: 'middle', horizontal: colNumber >= 5 ? 'right' : 'left' }
+    cell.alignment = {
+      vertical: 'middle',
+      horizontal: colNumber === 1 ? 'center' : colNumber >= 7 ? 'right' : 'left',
+    }
     cell.border = {
       top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
       bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
@@ -433,24 +449,32 @@ export async function buildJobAccountingExcelBuffer({ invoices = [], summary = {
 
   // Data Rows
   invoices.forEach((inv, idx) => {
+    const dr = formatDepthRateDisplay(extractJobDepthRate(inv))
     const row = ws.addRow([
+      idx + 1,
       formatDate(inv.invoice_date),
       inv.customers?.name || '—',
       inv.customers?.village || '—',
       inv.invoice_number || '—',
+      dr.singleLine,
       Number(inv.final_amount || 0),
       Number(inv.serviceCommission || 0),
       Number(inv.pipeShare || 0),
       Number(inv.totalCompanyShare || 0),
       Number(inv.vehicleOwnerShare || 0),
     ])
-    row.height = 20
+    row.height = 22
     row.eachCell((cell, colNumber) => {
       cell.font = { name: 'Calibri', size: 10 }
       if (idx % 2 === 1) {
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } }
       }
-      if (colNumber >= 5) {
+      if (colNumber === 1) {
+        cell.alignment = { vertical: 'middle', horizontal: 'center' }
+      } else if (colNumber === 6) {
+        cell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true }
+        if (dr.isNA) cell.font = { name: 'Calibri', size: 10, color: { argb: 'FF94A3B8' } }
+      } else if (colNumber >= 7) {
         cell.numFmt = INR_EXCEL_FMT
         cell.alignment = { vertical: 'middle', horizontal: 'right' }
       } else {
@@ -466,8 +490,10 @@ export async function buildJobAccountingExcelBuffer({ invoices = [], summary = {
 
   // Total Row
   const totalRow = ws.addRow([
+    '',
     'Total',
     `${invoices.length} job${invoices.length === 1 ? '' : 's'}`,
+    '',
     '',
     '',
     Number(summary.totalInv || 0),
@@ -484,16 +510,16 @@ export async function buildJobAccountingExcelBuffer({ invoices = [], summary = {
       top: { style: 'medium', color: { argb: `FF${NAVY_HEX}` } },
       bottom: { style: 'medium', color: { argb: `FF${NAVY_HEX}` } },
     }
-    if (colNumber >= 5) {
+    if (colNumber >= 7) {
       cell.numFmt = INR_EXCEL_FMT
       cell.alignment = { vertical: 'middle', horizontal: 'right' }
     } else {
-      cell.alignment = { vertical: 'middle', horizontal: colNumber === 1 ? 'right' : 'left' }
+      cell.alignment = { vertical: 'middle', horizontal: colNumber === 2 ? 'right' : 'left' }
     }
   })
 
   // Column widths
-  const widths = [14, 22, 18, 18, 18, 18, 15, 17, 17]
+  const widths = [7, 13, 22, 16, 17, 28, 17, 17, 15, 16, 16]
   widths.forEach((w, i) => { ws.getColumn(i + 1).width = w })
 
   return await wb.xlsx.writeBuffer()
@@ -551,10 +577,12 @@ export async function generateJobAccountingPDF({ invoices = [], summary = {}, me
   )
 
   const head = [[
+    'S.No.',
     'Date',
     'Customer Name',
     'Village',
     'Invoice Number',
+    'Depth × Rate',
     'Total Job Amount',
     'Service Comm.',
     'Pipe Share',
@@ -562,21 +590,28 @@ export async function generateJobAccountingPDF({ invoices = [], summary = {}, me
     'Owner Share',
   ]]
 
-  const body = invoices.map(inv => [
-    formatDate(inv.invoice_date),
-    inv.customers?.name || '—',
-    inv.customers?.village || '—',
-    inv.invoice_number || '—',
-    fmt(inv.final_amount || 0),
-    fmt(inv.serviceCommission || 0),
-    fmt(inv.pipeShare || 0),
-    fmt(inv.totalCompanyShare || 0),
-    fmt(inv.vehicleOwnerShare || 0),
-  ])
+  const body = invoices.map((inv, idx) => {
+    const dr = formatDepthRateDisplay(extractJobDepthRate(inv), { supportsRupee })
+    return [
+      idx + 1,
+      formatDate(inv.invoice_date),
+      inv.customers?.name || '—',
+      inv.customers?.village || '—',
+      inv.invoice_number || '—',
+      dr.multiLine,
+      fmt(inv.final_amount || 0),
+      fmt(inv.serviceCommission || 0),
+      fmt(inv.pipeShare || 0),
+      fmt(inv.totalCompanyShare || 0),
+      fmt(inv.vehicleOwnerShare || 0),
+    ]
+  })
 
   const foot = [[
+    '',
     'Total',
     `${invoices.length} job${invoices.length === 1 ? '' : 's'}`,
+    '',
     '',
     '',
     fmt(summary.totalInv || 0),
@@ -597,42 +632,47 @@ export async function generateJobAccountingPDF({ invoices = [], summary = {}, me
     margin: { left: 12, right: 12, bottom: 16 },
     styles: {
       font: fontFamily,
-      fontSize: 8.5,
-      cellPadding: 2.5,
+      fontSize: 8.0,
+      cellPadding: 2.2,
       textColor: [15, 23, 42],
       lineColor: [226, 232, 240],
       lineWidth: 0.2,
       overflow: 'linebreak',
+      valign: 'top',
     },
     headStyles: {
       fillColor: [30, 41, 59],
       textColor: [255, 255, 255],
       fontStyle: 'bold',
-      fontSize: 8.5,
+      fontSize: 8.0,
+      valign: 'bottom',
     },
     footStyles: {
       fillColor: [226, 232, 240],
       textColor: [15, 23, 42],
       fontStyle: 'bold',
-      fontSize: 8.8,
+      fontSize: 8.2,
     },
     alternateRowStyles: {
       fillColor: [248, 250, 252],
     },
     columnStyles: {
-      0: { cellWidth: 25 },
-      1: { cellWidth: 38 },
-      2: { cellWidth: 32 },
-      3: { cellWidth: 34 },
-      4: { halign: 'right', fontStyle: 'bold' },
-      5: { halign: 'right', textColor: [22, 163, 74] },
-      6: { halign: 'right', textColor: [2, 132, 199] },
-      7: { halign: 'right', fontStyle: 'bold', textColor: [21, 128, 61] },
-      8: { halign: 'right', fontStyle: 'bold', textColor: [234, 88, 12] },
+      0:  { cellWidth: 11, halign: 'center' },
+      1:  { cellWidth: 22 },
+      2:  { cellWidth: 32 },
+      3:  { cellWidth: 24 },
+      4:  { cellWidth: 28 },
+      5:  { cellWidth: 38 },
+      6:  { cellWidth: 24, halign: 'right', fontStyle: 'bold' },
+      7:  { cellWidth: 23, halign: 'right', textColor: [22, 163, 74] },
+      8:  { cellWidth: 22, halign: 'right', textColor: [2, 132, 199] },
+      9:  { cellWidth: 24, halign: 'right', fontStyle: 'bold', textColor: [21, 128, 61] },
+      10: { cellWidth: 25, halign: 'right', fontStyle: 'bold', textColor: [234, 88, 12] },
     },
     didParseCell(data) {
-      if ((data.section === 'head' || data.section === 'foot') && data.column.index >= 4) {
-        data.cell.styles.halign = 'right'
+      if (data.section === 'head' || data.section === 'foot') {
+        if (data.column.index === 0) data.cell.styles.halign = 'center'
+        else if (data.column.index >= 6) data.cell.styles.halign = 'right'
       }
     },
   })
@@ -704,10 +744,12 @@ export function buildFullAccountingCSV({ fullAccounting = {}, meta = {} }) {
   out.push([])
 
   out.push([
+    'S.No.',
     'Date',
     'Particulars',
     'Customer / Village',
     'Invoice / Reference',
+    'Depth × Rate',
     'Job Amount',
     'Service Commission',
     'Pipe Share',
@@ -720,18 +762,21 @@ export function buildFullAccountingCSV({ fullAccounting = {}, meta = {} }) {
   ])
 
   if (hasOpeningBalance && sortOrder !== 'desc') {
-    out.push([from ? formatDate(from) : '—', 'Opening Balance (B/F from prior period)', '', '', '', '', '', '', '', '', '', '', Number(openingBalance || 0)])
+    out.push(['—', from ? formatDate(from) : '—', 'Opening Balance (B/F from prior period)', '', '', '', '', '', '', '', '', '', '', '', Number(openingBalance || 0)])
   }
 
-  for (const r of rows) {
+  rows.forEach((r, idx) => {
     const { labourExpense, otherExpense } = splitFullRowExpenses(r)
     const particulars = r.particularsSub ? `${r.particulars} (${r.particularsSub})` : r.particulars
     const party = r.partySub ? `${r.party} — ${r.partySub}` : (r.party || '—')
+    const dr = formatDepthRateDisplay(r.depthRate)
     out.push([
+      idx + 1,
       formatDate(r.date),
       particulars || '—',
       party,
       r.reference || '—',
+      dr.singleLine,
       r.jobAmount    != null ? Number(r.jobAmount)    : '—',
       r.svcComm      != null ? Number(r.svcComm)      : '—',
       r.pipeShare    != null ? Number(r.pipeShare)    : '—',
@@ -742,15 +787,17 @@ export function buildFullAccountingCSV({ fullAccounting = {}, meta = {} }) {
       otherExpense   != null ? Number(otherExpense)   : '—',
       Number(r.balance || 0),
     ])
-  }
+  })
 
   if (hasOpeningBalance && sortOrder === 'desc') {
-    out.push([from ? formatDate(from) : '—', 'Opening Balance (B/F from prior period)', '', '', '', '', '', '', '', '', '', '', Number(openingBalance || 0)])
+    out.push(['—', from ? formatDate(from) : '—', 'Opening Balance (B/F from prior period)', '', '', '', '', '', '', '', '', '', '', '', Number(openingBalance || 0)])
   }
 
   out.push([
+    '',
     'Total',
     `${rows.length} ${rows.length === 1 ? 'entry' : 'entries'}`,
+    '',
     '',
     '',
     Number(totals.totalJobRevenue || 0),
@@ -796,7 +843,7 @@ export async function buildFullAccountingExcelBuffer({ fullAccounting = {}, meta
   const { totalLabour, totalOtherOnly } = computeFullLabourOtherTotals(rows)
 
   // Title Row
-  ws.mergeCells('A1:M1')
+  ws.mergeCells('A1:O1')
   const titleCell = ws.getCell('A1')
   titleCell.value = 'KUSHWAHA BOREWELL — FULL ACCOUNTING REPORT'
   titleCell.font = { name: 'Calibri', size: 14, bold: true, color: { argb: 'FFFFFFFF' } }
@@ -805,7 +852,7 @@ export async function buildFullAccountingExcelBuffer({ fullAccounting = {}, meta
   ws.getRow(1).height = 28
 
   // Metadata Row
-  ws.mergeCells('A2:M2')
+  ws.mergeCells('A2:O2')
   const metaCell = ws.getCell('A2')
   metaCell.value = `Vehicle: ${vehicleName || '—'}   |   Reg. No.: ${vehicleReg || '—'}   |   Period: ${periodLabel}   |   Sort: ${sortOrder === 'desc' ? 'Newest First' : 'Oldest First'}   |   Generated: ${formatDate(todayLocalISO())}`
   metaCell.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF334155' } }
@@ -814,7 +861,7 @@ export async function buildFullAccountingExcelBuffer({ fullAccounting = {}, meta
   ws.getRow(2).height = 20
 
   // Fuel Summary Strip Row (Row 4)
-  ws.mergeCells('A4:M4')
+  ws.mergeCells('A4:O4')
   const fuelCell = ws.getCell('A4')
   const untaggedPart = Number(totals.unspecifiedLitres || 0) > 0 ? `   |   Untagged: ${totals.unspecifiedLitres} L` : ''
   fuelCell.value = `Fuel Accounting — Diesel: ${totals.dieselLitres || 0} L   |   Petrol: ${totals.petrolLitres || 0} L${untaggedPart}   |   Total Qty: ${totals.totalLitres || 0} L   |   Entries: ${totals.fuelEntryCount || 0}   |   Fuel Expense: ${formatINRText(totals.totalFuel || 0)}`
@@ -825,10 +872,12 @@ export async function buildFullAccountingExcelBuffer({ fullAccounting = {}, meta
 
   // Ledger Header Row (Row 7)
   const headers = [
+    'S.No.',
     'Date',
     'Particulars',
     'Customer / Village',
     'Invoice / Reference',
+    'Depth × Rate',
     'Job Amount',
     'Service Commission',
     'Pipe Share',
@@ -845,7 +894,10 @@ export async function buildFullAccountingExcelBuffer({ fullAccounting = {}, meta
   headerRow.eachCell((cell, colNumber) => {
     cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } }
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: `FF${NAVY_HEX}` } }
-    cell.alignment = { vertical: 'middle', horizontal: colNumber >= 5 ? 'right' : 'left' }
+    cell.alignment = {
+      vertical: 'middle',
+      horizontal: colNumber === 1 ? 'center' : colNumber >= 7 ? 'right' : 'left',
+    }
     cell.border = {
       top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
       bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
@@ -856,16 +908,19 @@ export async function buildFullAccountingExcelBuffer({ fullAccounting = {}, meta
 
   const addOpeningRow = () => {
     const r = ws.addRow([
+      '—',
       from ? formatDate(from) : '—',
       'Opening Balance (B/F from prior period)',
-      '', '', '', '', '', '', '', '', '', '',
+      '', '', '', '', '', '', '', '', '', '', '',
       Number(openingBalance || 0),
     ])
     r.height = 20
     r.eachCell((cell, col) => {
       cell.font = { name: 'Calibri', size: 10, bold: true, italic: true }
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: `FF${SLATE_BG_HEX}` } }
-      if (col === 13) {
+      if (col === 1) {
+        cell.alignment = { vertical: 'middle', horizontal: 'center' }
+      } else if (col === 15) {
         cell.numFmt = INR_EXCEL_FMT
         cell.alignment = { vertical: 'middle', horizontal: 'right' }
       }
@@ -878,12 +933,15 @@ export async function buildFullAccountingExcelBuffer({ fullAccounting = {}, meta
     const { labourExpense, otherExpense } = splitFullRowExpenses(r)
     const particulars = r.particularsSub ? `${r.particulars} (${r.particularsSub})` : r.particulars
     const party = r.partySub ? `${r.party} — ${r.partySub}` : (r.party || '—')
+    const dr = formatDepthRateDisplay(r.depthRate)
 
     const row = ws.addRow([
+      idx + 1,
       formatDate(r.date),
       particulars || '—',
       party,
       r.reference || '—',
+      dr.singleLine,
       r.jobAmount    != null ? Number(r.jobAmount)    : null,
       r.svcComm      != null ? Number(r.svcComm)      : null,
       r.pipeShare    != null ? Number(r.pipeShare)    : null,
@@ -894,13 +952,20 @@ export async function buildFullAccountingExcelBuffer({ fullAccounting = {}, meta
       otherExpense   != null ? Number(otherExpense)   : null,
       Number(r.balance || 0),
     ])
-    row.height = 20
+    row.height = 22
     row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
       cell.font = { name: 'Calibri', size: 10 }
       if (idx % 2 === 1) {
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } }
       }
-      if (colNumber >= 5) {
+      if (colNumber === 1) {
+        cell.alignment = { vertical: 'middle', horizontal: 'center' }
+      } else if (colNumber === 6) {
+        cell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true }
+        if (dr.isDash || dr.isNA) {
+          cell.font = { name: 'Calibri', size: 10, color: { argb: 'FF94A3B8' } }
+        }
+      } else if (colNumber >= 7) {
         if (cell.value === null || cell.value === undefined) {
           cell.value = '—'
           cell.alignment = { vertical: 'middle', horizontal: 'right' }
@@ -924,8 +989,10 @@ export async function buildFullAccountingExcelBuffer({ fullAccounting = {}, meta
 
   // Total Row (always pinned at bottom)
   const totalRow = ws.addRow([
+    '',
     'Total',
     `${rows.length} ${rows.length === 1 ? 'entry' : 'entries'}`,
+    '',
     '',
     '',
     Number(totals.totalJobRevenue || 0),
@@ -946,15 +1013,15 @@ export async function buildFullAccountingExcelBuffer({ fullAccounting = {}, meta
       top: { style: 'medium', color: { argb: `FF${NAVY_HEX}` } },
       bottom: { style: 'medium', color: { argb: `FF${NAVY_HEX}` } },
     }
-    if (colNumber >= 5) {
+    if (colNumber >= 7) {
       cell.numFmt = INR_EXCEL_FMT
       cell.alignment = { vertical: 'middle', horizontal: 'right' }
     } else {
-      cell.alignment = { vertical: 'middle', horizontal: colNumber === 1 ? 'right' : 'left' }
+      cell.alignment = { vertical: 'middle', horizontal: colNumber === 2 ? 'right' : 'left' }
     }
   })
 
-  const widths = [13, 28, 22, 16, 15, 15, 13, 15, 15, 14, 14, 14, 15]
+  const widths = [7, 13, 24, 20, 16, 26, 15, 15, 13, 15, 15, 14, 14, 14, 15]
   widths.forEach((w, i) => { ws.getColumn(i + 1).width = w })
 
   return await wb.xlsx.writeBuffer()
@@ -1042,10 +1109,12 @@ export async function generateFullAccountingPDF({ fullAccounting = {}, meta = {}
   y += 11.5
 
   const head = [[
+    'S.No.',
     'Date',
     'Particulars',
     'Customer / Village',
     'Invoice / Ref',
+    'Depth × Rate',
     'Job Amount',
     'Svc Comm',
     'Pipe Share',
@@ -1059,22 +1128,26 @@ export async function generateFullAccountingPDF({ fullAccounting = {}, meta = {}
 
   const body = []
   const makeOpeningRow = () => ([
+    { content: '—', styles: { fillColor: [241, 245, 249], halign: 'center', textColor: [100, 116, 139] } },
     { content: from ? formatDate(from) : '—', styles: { fillColor: [241, 245, 249], fontStyle: 'bold' } },
-    { content: 'Opening Balance (B/F from prior period)', colSpan: 11, styles: { fillColor: [241, 245, 249], fontStyle: 'bold', textColor: [71, 85, 105] } },
+    { content: 'Opening Balance (B/F from prior period)', colSpan: 12, styles: { fillColor: [241, 245, 249], fontStyle: 'bold', textColor: [71, 85, 105] } },
     { content: fmt(openingBalance || 0), styles: { fillColor: [241, 245, 249], fontStyle: 'bold', halign: 'right', textColor: openingBalance >= 0 ? [21, 128, 61] : [220, 38, 38] } },
   ])
 
   if (hasOpeningBalance && sortOrder !== 'desc') body.push(makeOpeningRow())
 
-  for (const r of rows) {
+  rows.forEach((r, idx) => {
     const { labourExpense, otherExpense } = splitFullRowExpenses(r)
     const particulars = r.particularsSub ? `${r.particulars}\n${r.particularsSub}` : (r.particulars || '—')
     const party = r.partySub ? `${r.party}\n${r.partySub}` : (r.party || '—')
+    const dr = formatDepthRateDisplay(r.depthRate, { supportsRupee })
     body.push([
+      idx + 1,
       formatDate(r.date),
       particulars,
       party,
       r.reference || '—',
+      dr.multiLine,
       r.jobAmount    != null ? fmt(r.jobAmount)    : '—',
       r.svcComm      != null ? fmt(r.svcComm)      : '—',
       r.pipeShare    != null ? fmt(r.pipeShare)    : '—',
@@ -1088,13 +1161,15 @@ export async function generateFullAccountingPDF({ fullAccounting = {}, meta = {}
         styles: { fontStyle: 'bold', textColor: (r.balance || 0) >= 0 ? [21, 128, 61] : [220, 38, 38] },
       },
     ])
-  }
+  })
 
   if (hasOpeningBalance && sortOrder === 'desc') body.push(makeOpeningRow())
 
   const foot = [[
+    '',
     'Total',
     `${rows.length} ${rows.length === 1 ? 'entry' : 'entries'}`,
+    '',
     '',
     '',
     fmt(totals.totalJobRevenue || 0),
@@ -1119,8 +1194,8 @@ export async function generateFullAccountingPDF({ fullAccounting = {}, meta = {}
     margin: { left: 12, right: 12, bottom: 16 },
     styles: {
       font: fontFamily,
-      fontSize: 7.4,
-      cellPadding: 2,
+      fontSize: 6.7,
+      cellPadding: 1.4,
       textColor: [15, 23, 42],
       lineColor: [226, 232, 240],
       lineWidth: 0.2,
@@ -1131,36 +1206,39 @@ export async function generateFullAccountingPDF({ fullAccounting = {}, meta = {}
       fillColor: [30, 41, 59],
       textColor: [255, 255, 255],
       fontStyle: 'bold',
-      fontSize: 7.4,
+      fontSize: 6.7,
       valign: 'bottom',
     },
     footStyles: {
       fillColor: [226, 232, 240],
       textColor: [15, 23, 42],
       fontStyle: 'bold',
-      fontSize: 7.6,
+      fontSize: 6.9,
     },
     alternateRowStyles: {
       fillColor: [248, 250, 252],
     },
     columnStyles: {
-      0:  { cellWidth: 19 },
-      1:  { cellWidth: 32 },
-      2:  { cellWidth: 26 },
+      0:  { cellWidth: 8, halign: 'center' },
+      1:  { cellWidth: 16 },
+      2:  { cellWidth: 25 },
       3:  { cellWidth: 22 },
-      4:  { cellWidth: 20, halign: 'right', fontStyle: 'bold' },
-      5:  { cellWidth: 18, halign: 'right', textColor: [22, 163, 74] },
-      6:  { cellWidth: 17, halign: 'right', textColor: [2, 132, 199] },
-      7:  { cellWidth: 19, halign: 'right', fontStyle: 'bold', textColor: [21, 128, 61] },
-      8:  { cellWidth: 20, halign: 'right', fontStyle: 'bold', textColor: [234, 88, 12] },
-      9:  { cellWidth: 19, halign: 'right', textColor: [220, 38, 38] },
-      10: { cellWidth: 18, halign: 'right', textColor: [220, 38, 38] },
-      11: { cellWidth: 19, halign: 'right', textColor: [220, 38, 38] },
-      12: { cellWidth: 24, halign: 'right', fontStyle: 'bold' },
+      4:  { cellWidth: 18 },
+      5:  { cellWidth: 28 },
+      6:  { cellWidth: 18, halign: 'right', fontStyle: 'bold' },
+      7:  { cellWidth: 16, halign: 'right', textColor: [22, 163, 74] },
+      8:  { cellWidth: 16, halign: 'right', textColor: [2, 132, 199] },
+      9:  { cellWidth: 17, halign: 'right', fontStyle: 'bold', textColor: [21, 128, 61] },
+      10: { cellWidth: 18, halign: 'right', fontStyle: 'bold', textColor: [234, 88, 12] },
+      11: { cellWidth: 17, halign: 'right', textColor: [220, 38, 38] },
+      12: { cellWidth: 16, halign: 'right', textColor: [220, 38, 38] },
+      13: { cellWidth: 16, halign: 'right', textColor: [220, 38, 38] },
+      14: { cellWidth: 22, halign: 'right', fontStyle: 'bold' },
     },
     didParseCell(data) {
-      if ((data.section === 'head' || data.section === 'foot') && data.column.index >= 4) {
-        data.cell.styles.halign = 'right'
+      if (data.section === 'head' || data.section === 'foot') {
+        if (data.column.index === 0) data.cell.styles.halign = 'center'
+        else if (data.column.index >= 6) data.cell.styles.halign = 'right'
       }
     },
   })

@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { vehicleAccountingApi, isIncomeMarkerExpense } from '@/lib/api'
 import { buildVehicleFullAccounting } from '@/lib/vehicleFullAccounting'
+import { extractJobDepthRate, formatDepthRateDisplay } from '@/lib/drilling'
 import {
   downloadJobAccountingCSV,
   downloadJobAccountingExcel,
@@ -34,6 +35,23 @@ const classifyItem = (name = '') => {
   const n = name.toLowerCase()
   if (PIPE_KW.some(k => n.includes(k))) return 'pipe'
   return 'service'
+}
+
+// ── Depth × Rate Display Cell ────────────────────────────────────────────────
+function DepthRateCell({ info }) {
+  const dr = formatDepthRateDisplay(info)
+  if (dr.isDash) return <span className="text-muted-foreground font-normal">—</span>
+  if (dr.isNA) return <span className="text-muted-foreground">N/A</span>
+  return (
+    <div className="leading-tight">
+      <div className="font-medium text-foreground whitespace-nowrap">{dr.primary}</div>
+      {dr.secondary && (
+        <div className={`text-[11px] text-muted-foreground leading-snug ${info?.mode === 'slabs' ? 'whitespace-normal' : 'whitespace-nowrap'}`}>
+          {dr.secondary}
+        </div>
+      )}
+    </div>
+  )
 }
 
 // ── Summary Card ──────────────────────────────────────────────────────────────
@@ -411,46 +429,50 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                 <table className="w-full text-sm">
                   <thead className="bg-muted/50">
                     <tr>
-                      <th className="text-left p-3 font-medium">Date</th>
-                      <th className="text-left p-3 font-medium">Customer</th>
-                      <th className="text-left p-3 font-medium">Village</th>
-                      <th className="text-left p-3 font-medium">Invoice</th>
-                      <th className="text-right p-3 font-medium">Total</th>
-                      <th className="text-right p-3 font-medium text-green-500">Svc Comm</th>
-                      <th className="text-right p-3 font-medium text-blue-400">Pipe Share</th>
-                      <th className="text-right p-3 font-medium text-green-600">Co. Share</th>
-                      <th className="text-right p-3 font-medium text-orange-400">Owner Share</th>
+                      <th className="text-center p-3 font-medium w-12 whitespace-nowrap">S.No.</th>
+                      <th className="text-left p-3 font-medium whitespace-nowrap">Date</th>
+                      <th className="text-left p-3 font-medium whitespace-nowrap">Customer</th>
+                      <th className="text-left p-3 font-medium whitespace-nowrap">Village</th>
+                      <th className="text-left p-3 font-medium whitespace-nowrap">Invoice</th>
+                      <th className="text-left p-3 font-medium whitespace-nowrap">Depth × Rate</th>
+                      <th className="text-right p-3 font-medium whitespace-nowrap">Total</th>
+                      <th className="text-right p-3 font-medium text-green-500 whitespace-nowrap">Svc Comm</th>
+                      <th className="text-right p-3 font-medium text-blue-400 whitespace-nowrap">Pipe Share</th>
+                      <th className="text-right p-3 font-medium text-green-600 whitespace-nowrap">Co. Share</th>
+                      <th className="text-right p-3 font-medium text-orange-400 whitespace-nowrap">Owner Share</th>
                       <th className="p-3 w-8"></th>
                     </tr>
                   </thead>
-                  <tbody>
-                    {invoices.map(inv => (
+                  <tbody className="tabular-nums">
+                    {invoices.map((inv, idx) => (
                       <React.Fragment key={inv.id}>
                         <tr className="border-t hover:bg-muted/30 cursor-pointer transition-colors"
                             onClick={()=>setExpanded(expanded===inv.id?null:inv.id)}>
+                          <td className="p-3 text-center text-muted-foreground">{idx + 1}</td>
                           <td className="p-3 text-muted-foreground whitespace-nowrap">{formatDate(inv.invoice_date)}</td>
                           <td className="p-3 font-medium">{inv.customers?.name}</td>
                           <td className="p-3 text-muted-foreground">{inv.customers?.village}</td>
-                          <td className="p-3"><Badge variant="outline" className="text-xs">{inv.invoice_number||'—'}</Badge></td>
-                          <td className="p-3 text-right font-semibold">{formatCurrency(inv.final_amount)}</td>
-                          <td className="p-3 text-right text-green-500">{formatCurrency(inv.serviceCommission)}</td>
-                          <td className="p-3 text-right text-blue-400">{formatCurrency(inv.pipeShare)}</td>
-                          <td className="p-3 text-right font-bold text-green-600">{formatCurrency(inv.totalCompanyShare)}</td>
-                          <td className="p-3 text-right font-bold text-orange-400">{formatCurrency(inv.vehicleOwnerShare)}</td>
+                          <td className="p-3 whitespace-nowrap"><Badge variant="outline" className="text-xs">{inv.invoice_number||'—'}</Badge></td>
+                          <td className="p-3"><DepthRateCell info={extractJobDepthRate(inv)} /></td>
+                          <td className="p-3 text-right font-semibold whitespace-nowrap">{formatCurrency(inv.final_amount)}</td>
+                          <td className="p-3 text-right text-green-500 whitespace-nowrap">{formatCurrency(inv.serviceCommission)}</td>
+                          <td className="p-3 text-right text-blue-400 whitespace-nowrap">{formatCurrency(inv.pipeShare)}</td>
+                          <td className="p-3 text-right font-bold text-green-600 whitespace-nowrap">{formatCurrency(inv.totalCompanyShare)}</td>
+                          <td className="p-3 text-right font-bold text-orange-400 whitespace-nowrap">{formatCurrency(inv.vehicleOwnerShare)}</td>
                           <td className="p-3 text-center">{expanded===inv.id?<ChevronDown className="h-4 w-4"/>:<ChevronRight className="h-4 w-4"/>}</td>
                         </tr>
                         {expanded===inv.id && (
-                          <tr><td colSpan={10} className="p-0"><InvoiceBreakdown invoice={inv}/></td></tr>
+                          <tr><td colSpan={12} className="p-0"><InvoiceBreakdown invoice={inv}/></td></tr>
                         )}
                       </React.Fragment>
                     ))}
                     <tr className="border-t bg-muted/60 font-bold text-sm">
-                      <td colSpan={4} className="p-3 text-right">Total</td>
-                      <td className="p-3 text-right">{formatCurrency(summary.totalInv)}</td>
-                      <td className="p-3 text-right text-green-500">{formatCurrency(summary.totalSvcComm)}</td>
-                      <td className="p-3 text-right text-blue-400">{formatCurrency(summary.totalPipeShare)}</td>
-                      <td className="p-3 text-right text-green-600">{formatCurrency(summary.totalCoShare)}</td>
-                      <td className="p-3 text-right text-orange-400">{formatCurrency(summary.totalOwner)}</td>
+                      <td colSpan={6} className="p-3 text-right">Total</td>
+                      <td className="p-3 text-right whitespace-nowrap">{formatCurrency(summary.totalInv)}</td>
+                      <td className="p-3 text-right text-green-500 whitespace-nowrap">{formatCurrency(summary.totalSvcComm)}</td>
+                      <td className="p-3 text-right text-blue-400 whitespace-nowrap">{formatCurrency(summary.totalPipeShare)}</td>
+                      <td className="p-3 text-right text-green-600 whitespace-nowrap">{formatCurrency(summary.totalCoShare)}</td>
+                      <td className="p-3 text-right text-orange-400 whitespace-nowrap">{formatCurrency(summary.totalOwner)}</td>
                       <td></td>
                     </tr>
                   </tbody>
@@ -458,26 +480,37 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
               </div>
               {/* Mobile cards */}
               <div className="md:hidden space-y-3">
-                {invoices.map(inv => (
-                  <Card key={inv.id} className="cursor-pointer" onClick={()=>setExpanded(expanded===inv.id?null:inv.id)}>
-                    <CardContent className="p-4 space-y-2">
-                      <div className="flex justify-between items-start">
-                        <div>
-                          <p className="font-semibold">{inv.customers?.name}</p>
-                          <p className="text-xs text-muted-foreground">{inv.customers?.village} · {formatDate(inv.invoice_date)}</p>
-                          <Badge variant="outline" className="text-xs mt-1">{inv.invoice_number||'—'}</Badge>
+                {invoices.map((inv, idx) => {
+                  const dr = formatDepthRateDisplay(extractJobDepthRate(inv))
+                  return (
+                    <Card key={inv.id} className="cursor-pointer" onClick={()=>setExpanded(expanded===inv.id?null:inv.id)}>
+                      <CardContent className="p-4 space-y-2">
+                        <div className="flex justify-between items-start gap-2">
+                          <div className="min-w-0">
+                            <p className="font-semibold flex items-center gap-1.5">
+                              <span className="text-xs font-mono text-muted-foreground">#{idx + 1}</span>
+                              <span className="truncate">{inv.customers?.name}</span>
+                            </p>
+                            <p className="text-xs text-muted-foreground">{inv.customers?.village} · {formatDate(inv.invoice_date)}</p>
+                            <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                              <Badge variant="outline" className="text-xs">{inv.invoice_number||'—'}</Badge>
+                              <span className="text-xs text-muted-foreground">
+                                {dr.isNA ? 'Depth × Rate: N/A' : `${dr.primary}${dr.secondary ? ` (${dr.secondary})` : ''}`}
+                              </span>
+                            </div>
+                          </div>
+                          <p className="font-bold shrink-0">{formatCurrency(inv.final_amount)}</p>
                         </div>
-                        <p className="font-bold">{formatCurrency(inv.final_amount)}</p>
-                      </div>
-                      <div className="grid grid-cols-3 gap-2 text-xs pt-1 border-t">
-                        <div><p className="text-muted-foreground">Svc Comm</p><p className="font-semibold text-green-500">{formatCurrency(inv.serviceCommission)}</p></div>
-                        <div><p className="text-muted-foreground">Pipe Share</p><p className="font-semibold text-blue-400">{formatCurrency(inv.pipeShare)}</p></div>
-                        <div><p className="text-muted-foreground">Owner Share</p><p className="font-semibold text-orange-400">{formatCurrency(inv.vehicleOwnerShare)}</p></div>
-                      </div>
-                      {expanded===inv.id && <InvoiceBreakdown invoice={inv}/>}
-                    </CardContent>
-                  </Card>
-                ))}
+                        <div className="grid grid-cols-3 gap-2 text-xs pt-1 border-t">
+                          <div><p className="text-muted-foreground">Svc Comm</p><p className="font-semibold text-green-500">{formatCurrency(inv.serviceCommission)}</p></div>
+                          <div><p className="text-muted-foreground">Pipe Share</p><p className="font-semibold text-blue-400">{formatCurrency(inv.pipeShare)}</p></div>
+                          <div><p className="text-muted-foreground">Owner Share</p><p className="font-semibold text-orange-400">{formatCurrency(inv.vehicleOwnerShare)}</p></div>
+                        </div>
+                        {expanded===inv.id && <InvoiceBreakdown invoice={inv}/>}
+                      </CardContent>
+                    </Card>
+                  )
+                })}
               </div>
             </>
           )}
@@ -631,13 +664,15 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
             <p className="text-center py-8 text-muted-foreground">No accounting transactions found for this period.</p>
           ) : (
             <div className="rounded-lg border overflow-x-auto bg-card">
-              <table className="w-full text-xs sm:text-[13px] min-w-[960px]">
+              <table className="w-full text-xs sm:text-[13px] min-w-[1080px]">
                 <thead className="bg-muted/50">
                   <tr>
+                    <th className="text-center px-2 py-2.5 font-medium whitespace-nowrap w-10">S.No.</th>
                     <th className="text-left px-2 py-2.5 font-medium whitespace-nowrap">Date</th>
                     <th className="text-left px-2 py-2.5 font-medium whitespace-nowrap">Particulars</th>
                     <th className="text-left px-2 py-2.5 font-medium whitespace-nowrap">Customer / Village</th>
                     <th className="text-left px-2 py-2.5 font-medium whitespace-nowrap">Invoice / Ref</th>
+                    <th className="text-left px-2 py-2.5 font-medium whitespace-nowrap">Depth × Rate</th>
                     <th className="text-right px-2 py-2.5 font-medium whitespace-nowrap">Job Amount</th>
                     <th className="text-right px-2 py-2.5 font-medium text-green-500 whitespace-nowrap">Svc Comm</th>
                     <th className="text-right px-2 py-2.5 font-medium text-blue-400 whitespace-nowrap">Pipe Share</th>
@@ -652,8 +687,9 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                   {/* Opening Balance (B/F) at top when Oldest First ↑ */}
                   {fullAccounting.hasOpeningBalance && fullSortOrder === 'asc' && (
                     <tr className="border-t bg-muted/30 text-xs">
+                      <td className="px-2 py-2.5 text-center text-muted-foreground">—</td>
                       <td className="px-2 py-2.5 text-muted-foreground whitespace-nowrap">{from ? formatDate(from) : '—'}</td>
-                      <td className="px-2 py-2.5 font-semibold text-muted-foreground" colSpan={10}>
+                      <td className="px-2 py-2.5 font-semibold text-muted-foreground" colSpan={11}>
                         Opening Balance (B/F from prior period)
                       </td>
                       <td className={`px-2 py-2.5 text-right font-bold whitespace-nowrap ${fullAccounting.openingBalance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
@@ -662,8 +698,9 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                     </tr>
                   )}
 
-                  {fullAccounting.rows.map(row => (
+                  {fullAccounting.rows.map((row, idx) => (
                     <tr key={row.id} className="border-t hover:bg-muted/30 transition-colors">
+                      <td className="px-2 py-2.5 text-center text-muted-foreground">{idx + 1}</td>
                       <td className="px-2 py-2.5 text-muted-foreground whitespace-nowrap">{formatDate(row.date)}</td>
                       <td className="px-2 py-2.5">
                         <div className={`font-medium leading-tight ${
@@ -689,6 +726,9 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                         ) : (
                           <span className="text-muted-foreground">—</span>
                         )}
+                      </td>
+                      <td className="px-2 py-2.5">
+                        <DepthRateCell info={row.depthRate} />
                       </td>
                       <td className="px-2 py-2.5 text-right font-semibold whitespace-nowrap">
                         {row.jobAmount != null ? formatCurrency(row.jobAmount) : <span className="text-muted-foreground font-normal">—</span>}
@@ -720,8 +760,9 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                   {/* Opening Balance (B/F) below oldest row when Newest First ↓ */}
                   {fullAccounting.hasOpeningBalance && fullSortOrder === 'desc' && (
                     <tr className="border-t bg-muted/30 text-xs">
+                      <td className="px-2 py-2.5 text-center text-muted-foreground">—</td>
                       <td className="px-2 py-2.5 text-muted-foreground whitespace-nowrap">{from ? formatDate(from) : '—'}</td>
-                      <td className="px-2 py-2.5 font-semibold text-muted-foreground" colSpan={10}>
+                      <td className="px-2 py-2.5 font-semibold text-muted-foreground" colSpan={11}>
                         Opening Balance (B/F from prior period)
                       </td>
                       <td className={`px-2 py-2.5 text-right font-bold whitespace-nowrap ${fullAccounting.openingBalance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
@@ -732,7 +773,7 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
 
                   {/* Total Row (ALWAYS pinned at bottom regardless of sort order) */}
                   <tr className="border-t bg-muted/60 font-bold text-xs sm:text-[13px]">
-                    <td colSpan={4} className="px-2 py-2.5 text-right">Total</td>
+                    <td colSpan={6} className="px-2 py-2.5 text-right">Total</td>
                     <td className="px-2 py-2.5 text-right whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalJobRevenue)}</td>
                     <td className="px-2 py-2.5 text-right text-green-500 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalServiceComm)}</td>
                     <td className="px-2 py-2.5 text-right text-blue-400 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalPipeShare)}</td>
