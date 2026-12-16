@@ -3,7 +3,11 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 import { billingApi, customersApi, vehiclesApi, jobsApi, inventoryApi, invalidateInvoiceRelatedQueries } from '@/lib/api'
 import { formatCurrency, formatDate, formatDepth, todayLocalISO } from '@/lib/format'
-import { calcSlabLineAmount, parseSlabs } from '@/lib/drilling'
+import {
+  buildInvoiceLineItemsFromJob,
+  buildPersistedInvoiceLineItems,
+  calcMaterialItemCostProfit,
+} from '@/lib/drilling'
 import { extractPipeDeductionsFromLineItems, formatPipeQty } from '@/lib/pipeInventory'
 import PageHeader from '@/components/PageHeader'
 import SearchInput from '@/components/SearchInput'
@@ -39,111 +43,8 @@ function lineAmt(it) {
   return (parseFloat(it.qty) || 0) * (parseFloat(it.rate) || 0)
 }
 
-// ─── Build authoritative line items from a job ───────────────
-// Rules:
-//   A. DRILLING SECTION — from Rate & Charges tab:
-//      • Single Rate   → one row: depth ft × rate/ft
-//      • Multiple Slabs → one row PER SLAB (slab breakdown for transparency)
-//      • Manual Amount → one row: "Drilling (Manual)" qty=1 rate=amount
-//   B. MATERIALS SECTION — from Materials tab:
-//      • Skip ANY row named "Drilling" ONLY IF its qty×rate equals the
-//        Rate & Charges drilling_amount (to prevent double-counting that
-//        specific "Drilling" row). All other material rows are always included.
-//      • Skip zero-value rows (qty=0 or rate=0)
-function buildLineItemsFromJob(job) {
-  if (!job) return []
-
-  const drillingAmt  = parseFloat(job.drilling_amount) || 0
-  const depth        = parseFloat(job.total_depth_ft)  || 0
-  const ratePerFt    = parseFloat(job.drilling_rate)   || 0
-  const rateMode     = job.drilling_rate_mode || 'single'
-  const mats         = parseMaterials(job.materials)
-
-  const results = []
-
-  // ── A. Drilling rows from Rate & Charges ───────────────────
-  if (drillingAmt > 0) {
-    if (rateMode === 'single' && depth > 0 && ratePerFt > 0) {
-      // Single Rate: depth × rate/ft
-      results.push({ name: 'Drilling', qty: String(depth), unit: 'ft', rate: String(ratePerFt) })
-
-    } else if (rateMode === 'slabs') {
-      // Multiple Slabs: expand each slab into its own row for full transparency
-      const slabs = parseSlabs(job.rate_slabs)
-      let hasSlabRows = false
-
-      if (depth > 0) {
-        // Build per-slab rows using actual depth
-        slabs.forEach(slab => {
-          const from = parseFloat(slab.from) ?? 0
-          const to   = parseFloat(slab.to)   ?? 0
-          const rate = parseFloat(slab.rate) ?? 0
-          if (to <= from || rate <= 0) return
-          const slabAmt = calcSlabLineAmount(from, to, rate, depth)
-          if (slabAmt <= 0) return
-          const covered = Math.min(to, depth) - Math.max(from, 0)
-          results.push({
-            name: `Drilling ${from}–${Math.min(to, depth)} ft`,
-            qty:  String(covered),
-            unit: 'ft',
-            rate: String(rate),
-            _slab: true,
-          })
-          hasSlabRows = true
-        })
-      } else {
-        // depth not saved yet — show each slab as its own full row for transparency
-        slabs.forEach(slab => {
-          const from = parseFloat(slab.from) ?? 0
-          const to   = parseFloat(slab.to)   ?? 0
-          const rate = parseFloat(slab.rate) ?? 0
-          if (to <= from || rate <= 0) return
-          const covered = to - Math.max(from, 0)
-          const slabAmt = covered * rate
-          if (slabAmt <= 0) return
-          results.push({
-            name: `Drilling ${from}–${to} ft`,
-            qty:  String(covered),
-            unit: 'ft',
-            rate: String(rate),
-            _slab: true,
-          })
-          hasSlabRows = true
-        })
-      }
-
-      // Final fallback: if still no slab rows, use drillingAmt as single lump sum
-      if (!hasSlabRows) {
-        results.push({ name: 'Drilling (Slabs)', qty: '1', unit: 'job', rate: String(drillingAmt) })
-      }
-
-    } else {
-      // Manual Amount (or single rate with missing depth/rate data)
-      results.push({ name: 'Drilling (Manual)', qty: '1', unit: 'job', rate: String(drillingAmt) })
-    }
-  }
-
-  // ── B. Material rows from Materials tab ────────────────────
-  mats.forEach(m => {
-    const qty  = parseFloat(m.qty)  || 0
-    const rate = parseFloat(m.rate) || 0
-    if (qty <= 0 || rate <= 0) return   // skip zero-value rows
-
-    const name = (m.name || '').toLowerCase().trim()
-    // Skip ANY row named "Drilling" (case-insensitive) when drilling_amount > 0
-    // from Rate & Charges — that tab is the AUTHORITATIVE source for all drilling
-    // charges (single rate, slabs, or manual). The Materials tab is for PIPE and
-    // other physical materials only. Including a "Drilling" materials row alongside
-    // a Rate & Charges drilling row always causes double-counting.
-    if (drillingAmt > 0 && (name === 'drilling' || name === 'depth' || name.startsWith('drill'))) {
-      return  // always skip — Rate & Charges tab owns the drilling line
-    }
-
-    results.push({ ...m })
-  })
-
-  return results
-}
+// Uses shared buildInvoiceLineItemsFromJob from @/lib/drilling
+const buildLineItemsFromJob = buildInvoiceLineItemsFromJob
 
 // ─── Create Invoice Form ─────────────────────────────────────
 function CreateInvoiceForm({ onSave, onCancel, loading, customers, vehicles, jobs, pipeTypes = [], defaultJobId, defaultCustomerId }) {
@@ -227,7 +128,7 @@ function CreateInvoiceForm({ onSave, onCancel, loading, customers, vehicles, job
     setLineItems(prev => prev.map((it, i) => i === idx ? { ...it, [key]: val } : it))
   }
   function addItem() {
-    setLineItems(prev => [...prev, { name: '', qty: '', unit: '', rate: '' }])
+    setLineItems(prev => [...prev, { name: '', qty: '', unit: '', rate: '', cost_rate: '' }])
   }
   function removeItem(idx) {
     setLineItems(prev => prev.filter((_, i) => i !== idx))
@@ -258,14 +159,9 @@ function CreateInvoiceForm({ onSave, onCancel, loading, customers, vehicles, job
 
     const validExtra = extraCharges.filter(c => c.description && parseFloat(c.amount) > 0)
 
-    // Build a snapshot of line items (with computed amounts) to store with the invoice
-    const lineItemsSnapshot = lineItems.map(it => ({
-      name: it.name,
-      qty: parseFloat(it.qty) || 0,
-      unit: it.unit || '',
-      rate: parseFloat(it.rate) || 0,
-      amount: lineAmt(it),
-    }))
+    // Build a snapshot of line items (with computed amounts & optional custom cost_rate)
+    const lineItemsSnapshot = buildPersistedInvoiceLineItems(lineItems)
+    const selectedJob = jobs.find(j => j.id === form.job_id)
 
     const pipeDeductions = resolvedPipeDeductions
       .filter(d => d.checked && d.canDeduct)
@@ -282,6 +178,8 @@ function CreateInvoiceForm({ onSave, onCancel, loading, customers, vehicles, job
         basic_amount: lineItemsTotal,
         additional_total: extraTotal,
         final_amount: finalAmount,
+        total_depth_ft: selectedJob?.total_depth_ft ?? null,
+        rate_per_foot: selectedJob?.drilling_rate_mode === 'single' ? (selectedJob?.drilling_rate ?? null) : null,
         // Preserve complete line items as JSON for historical accuracy
         line_items: JSON.stringify(lineItemsSnapshot),
       },
@@ -376,43 +274,68 @@ function CreateInvoiceForm({ onSave, onCancel, loading, customers, vehicles, job
         })()}
 
         {lineItems.length > 0 && (
-          <div className="border rounded-lg overflow-hidden mb-2">
-            <table className="w-full text-sm">
+          <div className="border rounded-lg overflow-x-auto mb-2">
+            <table className="w-full text-sm min-w-[580px]">
               <thead className="bg-muted/50">
                 <tr>
                   <th className="p-2 text-left font-medium">Item</th>
                   <th className="p-2 text-right font-medium w-20">Qty/Ft</th>
                   <th className="p-2 text-left font-medium w-16">Unit</th>
-                  <th className="p-2 text-right font-medium w-24">Rate (₹)</th>
-                  <th className="p-2 text-right font-medium w-24">Amount (₹)</th>
+                  <th className="p-2 text-right font-medium w-24">Selling (₹)</th>
+                  <th className="p-2 text-right font-medium text-amber-600 dark:text-amber-400 w-28">My Cost Rate (₹)</th>
+                  <th className="p-2 text-right font-medium min-w-[110px]">Amount (₹)</th>
                   <th className="w-8"></th>
                 </tr>
               </thead>
               <tbody>
-                {lineItems.map((it, idx) => (
-                  <tr key={idx} className="border-t">
-                    <td className="p-1 pr-2">
-                      <Input value={it.name} onChange={e => updateItem(idx, 'name', e.target.value)} placeholder="Item name" className="h-8" />
-                    </td>
-                    <td className="p-1 pr-2">
-                      <Input type="number" step="0.01" value={it.qty} onChange={e => updateItem(idx, 'qty', e.target.value)} placeholder="0" className="h-8 text-right" />
-                    </td>
-                    <td className="p-1 pr-2">
-                      <Input value={it.unit} onChange={e => updateItem(idx, 'unit', e.target.value)} placeholder="ft" className="h-8" />
-                    </td>
-                    <td className="p-1 pr-2">
-                      <Input type="number" step="0.01" value={it.rate} onChange={e => updateItem(idx, 'rate', e.target.value)} placeholder="0" className="h-8 text-right" />
-                    </td>
-                    <td className="p-1 pr-2 text-right font-medium">
-                      ₹{lineAmt(it).toFixed(2)}
-                    </td>
-                    <td className="p-1">
-                      <button type="button" onClick={() => removeItem(idx)} className="text-red-400 hover:text-red-600">
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {lineItems.map((it, idx) => {
+                  const isDrilling = /^drill|^depth/i.test(String(it.name || '').trim())
+                  const matCalc = isDrilling ? null : calcMaterialItemCostProfit(it)
+                  return (
+                    <tr key={idx} className="border-t">
+                      <td className="p-1 pr-2">
+                        <Input value={it.name} onChange={e => updateItem(idx, 'name', e.target.value)} placeholder="Item name" className="h-8" />
+                      </td>
+                      <td className="p-1 pr-2">
+                        <Input type="number" step="0.01" value={it.qty} onChange={e => updateItem(idx, 'qty', e.target.value)} placeholder="0" className="h-8 text-right" />
+                      </td>
+                      <td className="p-1 pr-2">
+                        <Input value={it.unit} onChange={e => updateItem(idx, 'unit', e.target.value)} placeholder="ft" className="h-8" />
+                      </td>
+                      <td className="p-1 pr-2">
+                        <Input type="number" step="0.01" value={it.rate} onChange={e => updateItem(idx, 'rate', e.target.value)} placeholder="0" className="h-8 text-right" />
+                      </td>
+                      <td className="p-1 pr-2">
+                        {isDrilling ? (
+                          <span className="block text-right text-xs text-muted-foreground pr-2">—</span>
+                        ) : (
+                          <Input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={it.cost_rate ?? ''}
+                            onChange={e => updateItem(idx, 'cost_rate', e.target.value)}
+                            placeholder="Optional"
+                            className="h-8 text-right border-amber-500/30"
+                          />
+                        )}
+                      </td>
+                      <td className="p-1 pr-2 text-right font-medium">
+                        <div>₹{lineAmt(it).toFixed(2)}</div>
+                        {matCalc?.hasCustomCost && (
+                          <div className={`text-[10px] leading-tight ${matCalc.profit >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
+                            Profit ₹{matCalc.profit.toFixed(2)} ({matCalc.marginPct}%)
+                          </div>
+                        )}
+                      </td>
+                      <td className="p-1">
+                        <button type="button" onClick={() => removeItem(idx)} className="text-red-400 hover:text-red-600">
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>

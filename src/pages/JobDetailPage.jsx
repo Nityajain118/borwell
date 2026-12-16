@@ -203,12 +203,17 @@ export default function JobDetailPage() {
 
   const updateJob = useMutation({
     mutationFn: (data) => jobsApi.update(id, data),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['job', id] })
-      qc.invalidateQueries({ queryKey: ['jobs'] })
-      qc.invalidateQueries({ queryKey: ['dashboard-summary'] })
-      qc.invalidateQueries({ queryKey: ['vehicles-summary'] })
-      toast.success('Job updated successfully')
+    onSuccess: (res) => {
+      invalidateInvoiceRelatedQueries(qc)
+      if (res?.syncWarning) {
+        toast.warning(res.syncWarning)
+      } else if (res?.syncedInvoicesCount > 0) {
+        toast.success(
+          `Job & ${res.syncedInvoicesCount === 1 ? 'invoice' : `${res.syncedInvoicesCount} invoices`} updated across Accounting and Dashboard`
+        )
+      } else {
+        toast.success('Job updated successfully')
+      }
       setShowAssignVehicle(false)
       setShowDrillDetails(false)
       setShowMarkComplete(false)

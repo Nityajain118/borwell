@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { vehicleAccountingApi, isIncomeMarkerExpense } from '@/lib/api'
 import { buildVehicleFullAccounting } from '@/lib/vehicleFullAccounting'
-import { extractJobDepthRate, formatDepthRateDisplay } from '@/lib/drilling'
+import { extractJobDepthRate, formatDepthRateDisplay, calcMaterialItemCostProfit } from '@/lib/drilling'
 import {
   downloadJobAccountingCSV,
   downloadJobAccountingExcel,
@@ -94,17 +94,35 @@ function InvoiceBreakdown({ invoice }) {
         )}
         {lineItems.map((it, i) => {
           const type = classifyItem(it.name)
+          const matCalc = calcMaterialItemCostProfit(it)
           return (
-            <div key={i} className="flex justify-between text-xs py-0.5">
-              <div className="flex items-center gap-1.5 flex-1 min-w-0">
-                <span className={`w-2 h-2 rounded-full inline-block shrink-0 ${type === 'pipe' ? 'bg-blue-400' : 'bg-green-400'}`} />
-                <span className="truncate">{it.name}</span>
-                {it.qty && <span className="text-muted-foreground shrink-0">{it.qty}{it.unit ? ` ${it.unit}` : ''}{it.rate ? ` × ₹${Number(it.rate).toFixed(0)}` : ''}</span>}
+            <div key={i} className="py-1 border-b border-border/30 last:border-b-0">
+              <div className="flex justify-between text-xs">
+                <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                  <span className={`w-2 h-2 rounded-full inline-block shrink-0 ${type === 'pipe' ? 'bg-blue-400' : 'bg-green-400'}`} />
+                  <span className="truncate font-medium">{it.name}</span>
+                  {it.qty && (
+                    <span className="text-muted-foreground shrink-0">
+                      {it.qty}{it.unit ? ` ${it.unit}` : ''}{it.rate ? ` × ₹${Number(it.rate).toFixed(Number(it.rate) % 1 === 0 ? 0 : 2)}` : ''}
+                    </span>
+                  )}
+                </div>
+                <div className="text-right shrink-0 ml-2">
+                  <span className="font-semibold">{formatCurrency(it.amount)}</span>
+                  <span className={`ml-1 text-xs ${type === 'pipe' ? 'text-blue-400' : 'text-green-500'}`}>{type === 'pipe' ? '100%' : '10%'}</span>
+                </div>
               </div>
-              <div className="text-right shrink-0 ml-2">
-                <span className="font-semibold">{formatCurrency(it.amount)}</span>
-                <span className={`ml-1 text-xs ${type === 'pipe' ? 'text-blue-400' : 'text-green-500'}`}>{type === 'pipe' ? '100%' : '10%'}</span>
-              </div>
+              {matCalc.hasCustomCost && (
+                <div className="pl-3.5 mt-0.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
+                  <span>
+                    My Cost Rate: <strong className="text-amber-600 dark:text-amber-400">₹{matCalc.costRate}{it.unit ? `/${it.unit}` : ''}</strong>
+                    {' · '}Actual Cost: <strong className="text-amber-600 dark:text-amber-400">{formatCurrency(matCalc.actualCost)}</strong>
+                  </span>
+                  <span className={matCalc.profit >= 0 ? 'text-green-600 dark:text-green-400 font-semibold' : 'text-red-500 font-semibold'}>
+                    Material Profit: {formatCurrency(matCalc.profit)} ({matCalc.marginPct}%)
+                  </span>
+                </div>
+              )}
             </div>
           )
         })}
@@ -124,13 +142,37 @@ function InvoiceBreakdown({ invoice }) {
           )
         })}
       </div>
-      {/* Sub-totals */}
+      {/* Sub-totals (existing 10% Service Comm & 100% Pipe Share preserved unchanged) */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-2 pt-2 border-t text-xs">
         <div><p className="text-muted-foreground">Service Amt</p><p className="font-semibold">{formatCurrency(invoice.serviceAmt)}</p></div>
         <div><p className="text-muted-foreground">Svc Commission (10%)</p><p className="font-semibold text-green-500">{formatCurrency(invoice.serviceCommission)}</p></div>
         <div><p className="text-muted-foreground">Pipe Amt</p><p className="font-semibold">{formatCurrency(invoice.pipeAmt)}</p></div>
         <div><p className="text-muted-foreground">Pipe Share (100%)</p><p className="font-semibold text-blue-400">{formatCurrency(invoice.pipeShare)}</p></div>
       </div>
+      {invoice.hasCustomMaterialCosts && (
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-2 pt-2 border-t border-amber-500/20 bg-amber-500/[0.05] rounded-md p-2 text-xs tabular-nums">
+          <div>
+            <p className="text-muted-foreground">Material Selling</p>
+            <p className="font-semibold">{formatCurrency(invoice.materialSellingAmt)}</p>
+          </div>
+          <div>
+            <p className="text-muted-foreground">Actual Material Cost</p>
+            <p className="font-semibold text-amber-600 dark:text-amber-400">{formatCurrency(invoice.actualMaterialCost)}</p>
+          </div>
+          <div>
+            <p className="text-muted-foreground">Material Profit</p>
+            <p className={`font-semibold ${Number(invoice.materialProfit) >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
+              {formatCurrency(invoice.materialProfit)}{invoice.materialMarginPct !== null ? ` (${invoice.materialMarginPct}%)` : ''}
+            </p>
+          </div>
+          <div>
+            <p className="text-muted-foreground">Co. Share After Cost</p>
+            <p className={`font-semibold ${Number(invoice.netCompanyProfitAfterCost) >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
+              {formatCurrency(invoice.netCompanyProfitAfterCost)}
+            </p>
+          </div>
+        </div>
+      )}
       <div className="flex justify-between text-xs font-bold border-t pt-2">
         <span className="text-green-600">Company Share: {formatCurrency(invoice.totalCompanyShare)}</span>
         <span className="text-orange-500">Owner Share: {formatCurrency(invoice.vehicleOwnerShare)}</span>
@@ -244,6 +286,7 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
   // Aggregate summary
   const summary = useMemo(() => {
     let totalInv=0, totalSvcAmt=0, totalSvcComm=0, totalPipeAmt=0, totalPipeShare=0, totalCoShare=0, totalOwner=0
+    let totalMatSelling=0, totalMatCost=0, totalMatProfit=0, hasCustomMaterialCosts=false
     for (const inv of invoices) {
       totalInv       += Number(inv.final_amount       || 0)
       totalSvcAmt    += Number(inv.serviceAmt         || 0)
@@ -252,6 +295,12 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
       totalPipeShare += Number(inv.pipeShare          || 0)
       totalCoShare   += Number(inv.totalCompanyShare  || 0)
       totalOwner     += Number(inv.vehicleOwnerShare  || 0)
+      if (inv.hasCustomMaterialCosts) {
+        hasCustomMaterialCosts = true
+        totalMatSelling += Number(inv.materialSellingAmt || 0)
+        totalMatCost    += Number(inv.actualMaterialCost || 0)
+        totalMatProfit  += Number(inv.materialProfit     || 0)
+      }
     }
     const totalFuel    = filtFuel.reduce((s,f) => s+Number(f.total_amount||0),0)
     const totalOthExp  = filtExp.reduce((s,e) => s+Number(e.amount||0),0)
@@ -259,8 +308,18 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
     const netProfit    = totalCoShare - totalVehExp
     const ownerPaid    = ownerPayments.reduce((s,p) => s+Number(p.amount||0),0)
     const remaining    = Math.max(0, totalOwner - ownerPaid)
-    return { jobCount:invoices.length, totalInv, totalSvcAmt, totalSvcComm, totalPipeAmt, totalPipeShare,
-             totalCoShare, totalOwner, totalFuel, totalOthExp, totalVehExp, netProfit, ownerPaid, remaining }
+    const matMarginPct = hasCustomMaterialCosts && totalMatSelling > 0
+      ? Number(((totalMatProfit / totalMatSelling) * 100).toFixed(2))
+      : null
+    return {
+      jobCount: invoices.length, totalInv, totalSvcAmt, totalSvcComm, totalPipeAmt, totalPipeShare,
+      totalCoShare, totalOwner, totalFuel, totalOthExp, totalVehExp, netProfit, ownerPaid, remaining,
+      hasCustomMaterialCosts,
+      totalMatSelling: Number(totalMatSelling.toFixed(2)),
+      totalMatCost:    Number(totalMatCost.toFixed(2)),
+      totalMatProfit:  Number(totalMatProfit.toFixed(2)),
+      matMarginPct,
+    }
   }, [invoices, filtFuel, filtExp, ownerPayments])
 
   // Consolidated Traditional Full Accounting (computes chronological running balance & Opening Balance B/F)
@@ -383,6 +442,16 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
               <span>Total: <strong className="text-foreground">{formatCurrency(summary.totalInv)}</strong></span>
               <span>Co. Share: <strong className="text-green-600 dark:text-green-400">{formatCurrency(summary.totalCoShare)}</strong></span>
               <span>Owner Share: <strong className="text-orange-400">{formatCurrency(summary.totalOwner)}</strong></span>
+              {summary.hasCustomMaterialCosts && (
+                <>
+                  <span>Mat. Cost: <strong className="text-amber-600 dark:text-amber-400">{formatCurrency(summary.totalMatCost)}</strong></span>
+                  <span>
+                    Mat. Profit: <strong className={summary.totalMatProfit >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}>
+                      {formatCurrency(summary.totalMatProfit)}{summary.matMarginPct !== null ? ` (${summary.matMarginPct}%)` : ''}
+                    </strong>
+                  </span>
+                </>
+              )}
             </div>
             <AccountingExportMenu
               reportType="job"

@@ -2,6 +2,7 @@ import { supabase } from './supabase'
 import { todayLocalISO } from './format'
 import { store, mockDrivers } from './mockData'
 import { isExcludedPipeType, isGodownLocation, validateNewPipeType, PREDEFINED_PIPE_TYPES, normalizePipeName } from './pipeInventory'
+import { buildInvoiceLineItemsFromJob, buildPersistedInvoiceLineItems, summarizeMaterialCosts } from './drilling'
 
 // Set to true when DEMO_MODE is active (matches AuthContext)
 const DEMO_MODE = false
@@ -274,16 +275,20 @@ export const jobsApi = {
     })
   },
 
-  update: (id, data) => {
+  update: async (id, data) => {
+    const syncTriggers = [
+      'vehicle_id', 'total_depth_ft', 'drilling_rate_mode',
+      'drilling_rate', 'drilling_amount', 'rate_slabs', 'materials', 'discount',
+    ]
+    const shouldSyncInvoices = syncTriggers.some(k => k in data)
+
     if (DEMO_MODE) {
       const idx = store.jobs.findIndex(j => j.id === id)
       if (idx >= 0) {
-        // If vehicle_id is being updated, resolve nested vehicle object
         if ('vehicle_id' in data) {
           const vehicle = data.vehicle_id ? store.vehicles.find(v => v.id === data.vehicle_id) : null
           data.vehicles = vehicle ? { name: vehicle.name, reg_number: vehicle.reg_number } : null
         }
-        // If driver_id is being updated, resolve nested driver object
         if ('driver_id' in data) {
           const driversList = [
             { id: 'd1', name: 'Raju Nayak'   },
@@ -294,16 +299,37 @@ export const jobsApi = {
           data.drivers = driver ? { name: driver.name } : null
         }
         Object.assign(store.jobs[idx], data)
-        return ok({ ...store.jobs[idx] })
+        const updatedJob = { ...store.jobs[idx] }
+        let syncedInvoicesCount = 0
+        if (shouldSyncInvoices) {
+          const rawItems = buildInvoiceLineItemsFromJob(updatedJob)
+          const persistedItems = buildPersistedInvoiceLineItems(rawItems)
+          const basicAmt = Number(persistedItems.reduce((s, it) => s + Number(it.amount || 0), 0).toFixed(2))
+          for (const inv of store.invoices) {
+            if (inv.job_id !== id) continue
+            const extraTotal = Number((inv._charges || []).reduce((s, c) => s + Number(c.amount || 0), 0).toFixed(2))
+            const disc = 'discount' in data ? Math.max(0, Number(updatedJob.discount || 0)) : Number(inv.discount || 0)
+            const finalAmt = Math.max(0, Number((basicAmt + extraTotal - disc).toFixed(2)))
+            inv.line_items = JSON.stringify(persistedItems)
+            inv.basic_amount = basicAmt
+            inv.additional_total = extraTotal
+            inv.discount = disc
+            inv.final_amount = finalAmt
+            inv.total_depth_ft = updatedJob.total_depth_ft ?? inv.total_depth_ft
+            inv.rate_per_foot = updatedJob.drilling_rate_mode === 'single' ? (updatedJob.drilling_rate ?? null) : null
+            if ('vehicle_id' in data) inv.vehicle_id = updatedJob.vehicle_id || null
+            syncedInvoicesCount += 1
+          }
+        }
+        return { data: updatedJob, syncedInvoicesCount, syncWarning: null, error: null }
       }
-      return ok({ id, ...data })
+      return { data: { id, ...data }, syncedInvoicesCount: 0, syncWarning: null, error: null }
     }
+
     // Build a payload with ONLY known borewell_jobs columns to avoid Supabase "unknown column" errors.
-    // Also throws properly on Supabase error so React Query onError fires correctly.
     const knownFields = [
       'vehicle_id','driver_id','job_date','location','village','district',
       'status','notes','total_depth_ft','water_found','water_depth_ft','casing_depth_ft',
-      // Drilling detail columns (added in migration 003)
       'drilling_start_date','completion_date','drilling_rate_mode',
       'drilling_rate','drilling_amount','rate_slabs','materials','discount',
     ]
@@ -311,10 +337,91 @@ export const jobsApi = {
     for (const key of knownFields) {
       if (key in data) payload[key] = data[key] === '' ? null : data[key]
     }
-    return supabase.from('borewell_jobs').update(payload).eq('id', id).select().single().then(r => {
-      if (r.error) throw new Error(r.error.message || 'Failed to update borewell job')
-      return r
-    })
+    const { data: updatedJob, error } = await supabase
+      .from('borewell_jobs')
+      .update(payload)
+      .eq('id', id)
+      .select()
+      .single()
+    if (error) throw new Error(error.message || 'Failed to update borewell job')
+
+    // Synchronize existing linked invoice(s) in-place (NEVER creates duplicate invoices)
+    let syncedInvoicesCount = 0
+    let syncWarning = null
+
+    if (shouldSyncInvoices && updatedJob) {
+      const { data: linkedInvoices, error: invFetchErr } = await supabase
+        .from('invoices')
+        .select('id, invoice_number, additional_total, discount, status, vehicle_id, invoice_charges(amount), payments(amount)')
+        .eq('job_id', id)
+
+      if (!invFetchErr && Array.isArray(linkedInvoices) && linkedInvoices.length > 0) {
+        const rawItems = buildInvoiceLineItemsFromJob(updatedJob)
+        const persistedItems = buildPersistedInvoiceLineItems(rawItems)
+        const basicAmt = Number(persistedItems.reduce((s, it) => s + Number(it.amount || 0), 0).toFixed(2))
+        const updatedStatuses = []
+
+        for (const inv of linkedInvoices) {
+          const chargesSum = Array.isArray(inv.invoice_charges) && inv.invoice_charges.length > 0
+            ? Number(inv.invoice_charges.reduce((s, c) => s + Number(c.amount || 0), 0).toFixed(2))
+            : Number(inv.additional_total || 0)
+          const disc = 'discount' in data
+            ? Math.max(0, Number(updatedJob.discount || 0))
+            : Math.max(0, Number(inv.discount || 0))
+          const clampedDisc = Math.min(disc, Number((basicAmt + chargesSum).toFixed(2)))
+          const finalAmt = Math.max(0, Number((basicAmt + chargesSum - clampedDisc).toFixed(2)))
+
+          const totalPaid = Array.isArray(inv.payments)
+            ? Number(inv.payments.reduce((s, p) => s + Number(p.amount || 0), 0).toFixed(2))
+            : 0
+          const nextStatus = finalAmt > 0 && totalPaid >= finalAmt
+            ? 'paid'
+            : totalPaid > 0
+              ? 'partial'
+              : 'unpaid'
+
+          const invPatch = {
+            line_items:       JSON.stringify(persistedItems),
+            basic_amount:     basicAmt,
+            additional_total: chargesSum,
+            discount:         clampedDisc,
+            final_amount:     finalAmt,
+            total_depth_ft:   updatedJob.total_depth_ft ?? null,
+            rate_per_foot:    updatedJob.drilling_rate_mode === 'single' ? (updatedJob.drilling_rate ?? null) : null,
+            status:           nextStatus,
+          }
+          if ('vehicle_id' in data) {
+            invPatch.vehicle_id = updatedJob.vehicle_id || null
+          }
+
+          const { data: syncedRows, error: invUpdateErr } = await supabase
+            .from('invoices')
+            .update(invPatch)
+            .eq('id', inv.id)
+            .select('id')
+
+          if (invUpdateErr || !syncedRows || syncedRows.length === 0) {
+            syncWarning = 'Job measurements saved, but updating the linked invoice requires Admin or Manager permissions.'
+          } else {
+            syncedInvoicesCount += 1
+            updatedStatuses.push(nextStatus)
+          }
+        }
+
+        // Reconcile parent job billing status if invoice payment state shifted
+        if (updatedStatuses.length > 0 && ['invoice_generated', 'partially_paid', 'fully_paid'].includes(updatedJob.status)) {
+          const allPaid = updatedStatuses.every(s => s === 'paid')
+          const anyPaid = updatedStatuses.some(s => s === 'paid' || s === 'partial')
+          const nextJobStatus = allPaid ? 'fully_paid' : anyPaid ? 'partially_paid' : 'invoice_generated'
+          if (nextJobStatus !== updatedJob.status) {
+            await supabase.from('borewell_jobs').update({ status: nextJobStatus }).eq('id', id)
+            updatedJob.status = nextJobStatus
+          }
+        }
+      }
+    }
+
+    return { data: updatedJob, syncedInvoicesCount, syncWarning, error: null }
   },
 
   getByCustomer: (cid) => DEMO_MODE
@@ -2050,7 +2157,7 @@ export const dashboardApi = {
         .order('name'),
       supabase
         .from('invoices')
-        .select('*, customers(name, village, mobile), vehicles(id, name, reg_number), borewell_jobs(job_number, location, job_date, vehicle_id), invoice_charges(*)')
+        .select('*, customers(name, village, mobile), vehicles(id, name, reg_number), borewell_jobs(job_number, location, job_date, vehicle_id, total_depth_ft, drilling_rate_mode, drilling_rate, drilling_amount, rate_slabs), invoice_charges(*)')
         .order('invoice_date', { ascending: false }),
       supabase
         .from('fuel_entries')
@@ -2121,7 +2228,26 @@ export function calcCommission(invoice) {
   const pipeShare         = pipeAmt
   const totalCompanyShare = serviceCommission + pipeShare
   const vehicleOwnerShare = (serviceAmt + pipeAmt) - totalCompanyShare  // = serviceAmt * 0.90
-  return { serviceAmt, pipeAmt, serviceCommission, pipeShare, totalCompanyShare, vehicleOwnerShare }
+
+  // Informational custom material cost & profit margin (preserves 100% of existing
+  // Service Commission, Pipe Share, Company Share, and Vehicle Owner Share formulas)
+  const matCosts = summarizeMaterialCosts(lineItems)
+  const netCompanyProfitAfterCost = Number((totalCompanyShare - matCosts.actualMaterialCost).toFixed(2))
+
+  return {
+    serviceAmt,
+    pipeAmt,
+    serviceCommission,
+    pipeShare,
+    totalCompanyShare,
+    vehicleOwnerShare,
+    hasCustomMaterialCosts:    matCosts.hasCustomCosts,
+    materialSellingAmt:        matCosts.materialSellingAmt,
+    actualMaterialCost:        matCosts.actualMaterialCost,
+    materialProfit:            matCosts.materialProfit,
+    materialMarginPct:         matCosts.marginPct,
+    netCompanyProfitAfterCost,
+  }
 }
 
 export const vehicleAccountingApi = {

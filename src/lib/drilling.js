@@ -313,3 +313,234 @@ export function formatDepthRateDisplay(info, { supportsRupee = true } = {}) {
     isDash: false,
   }
 }
+
+// ─── Custom Material Cost Rate & Profit Margin Engine ────────────────────────
+// Rules:
+//   - Empty ('', null, undefined) cost_rate => NOT customized (preserve existing 100% margin/default behavior)
+//   - Explicitly entered 0 ('0' or 0) => valid custom cost rate of ₹0 (actualCost = 0, profit = customerAmount, margin = 100%)
+//   - Negative or NaN => ignored (treated as unset)
+
+function round2(n) {
+  return Number((Number(n) || 0).toFixed(2))
+}
+
+export function parseCostRate(raw) {
+  if (raw === '' || raw === null || raw === undefined) return null
+  const num = Number(raw)
+  if (!Number.isFinite(num) || num < 0) return null
+  return round2(num)
+}
+
+export function hasCustomCostRate(item) {
+  return parseCostRate(item?.cost_rate) !== null
+}
+
+/**
+ * Compute Customer Amount, Actual Material Cost, Material Profit, and Gross Profit Margin (%)
+ * for a single material line item.
+ */
+export function calcMaterialItemCostProfit(item) {
+  const qty = parseFloat(item?.qty) || 0
+  const sellingRate = parseFloat(item?.rate) || 0
+  const rawAmt = item?.amount !== undefined && item?.amount !== null && item?.amount !== ''
+    ? Number(item.amount)
+    : qty * sellingRate
+  const customerAmount = Number.isFinite(rawAmt) ? round2(rawAmt) : 0
+  const costRate = parseCostRate(item?.cost_rate)
+  const hasCustomCost = costRate !== null && qty > 0
+
+  if (!hasCustomCost) {
+    return {
+      qty,
+      sellingRate,
+      customerAmount,
+      hasCustomCost: false,
+      costRate: null,
+      actualCost: null,
+      profit: null,
+      marginPct: null,
+    }
+  }
+
+  const actualCost = round2(qty * costRate)
+  const profit = round2(customerAmount - actualCost)
+  const marginPct = customerAmount > 0 ? round2((profit / customerAmount) * 100) : 0
+
+  return {
+    qty,
+    sellingRate,
+    customerAmount,
+    hasCustomCost: true,
+    costRate,
+    actualCost,
+    profit,
+    marginPct,
+  }
+}
+
+/**
+ * Summarize custom material costs & profits across an array of line items.
+ * Only includes items where the user explicitly entered a `cost_rate`.
+ */
+export function summarizeMaterialCosts(items = []) {
+  let customCostItemCount = 0
+  let materialSellingAmt = 0
+  let actualMaterialCost = 0
+
+  for (const it of (items || [])) {
+    const calc = calcMaterialItemCostProfit(it)
+    if (!calc.hasCustomCost) continue
+    customCostItemCount += 1
+    materialSellingAmt += calc.customerAmount
+    actualMaterialCost += calc.actualCost
+  }
+
+  materialSellingAmt = round2(materialSellingAmt)
+  actualMaterialCost = round2(actualMaterialCost)
+  const materialProfit = round2(materialSellingAmt - actualMaterialCost)
+  const marginPct = customCostItemCount > 0 && materialSellingAmt > 0
+    ? round2((materialProfit / materialSellingAmt) * 100)
+    : null
+
+  return {
+    hasCustomCosts: customCostItemCount > 0,
+    customCostItemCount,
+    materialSellingAmt,
+    actualMaterialCost,
+    materialProfit,
+    marginPct,
+  }
+}
+
+/**
+ * Single authoritative builder that converts a `borewell_jobs` record into
+ * invoice `line_items` (Drilling rows from Rate & Charges + Material rows
+ * from Materials tab, preserving optional `cost_rate` on every material row).
+ *
+ * Used by BOTH BillingPage (when creating an invoice) AND jobsApi.update
+ * (when synchronizing edited job measurements into existing invoices).
+ */
+export function buildInvoiceLineItemsFromJob(job) {
+  if (!job) return []
+
+  const drillingAmt = parseFloat(job.drilling_amount) || 0
+  const depth       = parseFloat(job.total_depth_ft)  || 0
+  const ratePerFt   = parseFloat(job.drilling_rate)   || 0
+  const rateMode    = job.drilling_rate_mode || 'single'
+
+  let mats = []
+  try {
+    const parsed = typeof job.materials === 'string' ? JSON.parse(job.materials) : job.materials
+    mats = Array.isArray(parsed) ? parsed : []
+  } catch {
+    mats = []
+  }
+
+  const results = []
+
+  // A. Authoritative Drilling rows from Rate & Charges
+  if (drillingAmt > 0) {
+    if (rateMode === 'single' && depth > 0 && ratePerFt > 0) {
+      results.push({
+        name: 'Drilling',
+        qty: String(depth),
+        unit: 'ft',
+        rate: String(ratePerFt),
+        cost_rate: '',
+      })
+    } else if (rateMode === 'slabs') {
+      const slabs = parseSlabs(job.rate_slabs)
+      let hasSlabRows = false
+
+      if (depth > 0) {
+        slabs.forEach(slab => {
+          const from = parseFloat(slab.from) || 0
+          const to   = parseFloat(slab.to)   || 0
+          const rate = parseFloat(slab.rate) || 0
+          if (to <= from || rate <= 0) return
+          const slabAmt = calcSlabLineAmount(from, to, rate, depth)
+          if (slabAmt <= 0) return
+          const covered = Math.min(to, depth) - Math.max(from, 0)
+          results.push({
+            name: `Drilling ${from}–${Math.min(to, depth)} ft`,
+            qty: String(covered),
+            unit: 'ft',
+            rate: String(rate),
+            cost_rate: '',
+            _slab: true,
+          })
+          hasSlabRows = true
+        })
+      } else {
+        slabs.forEach(slab => {
+          const from = parseFloat(slab.from) || 0
+          const to   = parseFloat(slab.to)   || 0
+          const rate = parseFloat(slab.rate) || 0
+          if (to <= from || rate <= 0) return
+          const covered = to - Math.max(from, 0)
+          const slabAmt = covered * rate
+          if (slabAmt <= 0) return
+          results.push({
+            name: `Drilling ${from}–${to} ft`,
+            qty: String(covered),
+            unit: 'ft',
+            rate: String(rate),
+            cost_rate: '',
+            _slab: true,
+          })
+          hasSlabRows = true
+        })
+      }
+
+      if (!hasSlabRows) {
+        results.push({ name: 'Drilling (Slabs)', qty: '1', unit: 'job', rate: String(drillingAmt), cost_rate: '' })
+      }
+    } else {
+      results.push({ name: 'Drilling (Manual)', qty: '1', unit: 'job', rate: String(drillingAmt), cost_rate: '' })
+    }
+  }
+
+  // B. Material rows from Materials tab (preserving optional custom cost_rate)
+  mats.forEach(m => {
+    const qty  = parseFloat(m.qty)  || 0
+    const rate = parseFloat(m.rate) || 0
+    if (qty <= 0 || rate <= 0) return
+
+    const name = (m.name || '').toLowerCase().trim()
+    if (drillingAmt > 0 && (name === 'drilling' || name === 'depth' || name.startsWith('drill'))) {
+      return
+    }
+
+    const parsedCost = parseCostRate(m.cost_rate)
+    results.push({
+      ...m,
+      cost_rate: parsedCost !== null ? String(parsedCost) : '',
+    })
+  })
+
+  return results
+}
+
+/**
+ * Normalize line items into the persisted JSON snapshot stored in `invoices.line_items`.
+ */
+export function buildPersistedInvoiceLineItems(items = []) {
+  return (items || [])
+    .filter(it => (parseFloat(it.qty) || 0) > 0 && (parseFloat(it.rate) || 0) > 0)
+    .map(it => {
+      const qty  = round2(parseFloat(it.qty) || 0)
+      const rate = round2(parseFloat(it.rate) || 0)
+      const costRate = parseCostRate(it.cost_rate)
+      const row = {
+        name: String(it.name || '').trim(),
+        qty,
+        unit: it.unit || '',
+        rate,
+        amount: round2(qty * rate),
+      }
+      if (costRate !== null) {
+        row.cost_rate = costRate
+      }
+      return row
+    })
+}

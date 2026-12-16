@@ -1,6 +1,14 @@
 import React from 'react'
-import { calcSlabLineAmount, calcDrillingAmount, parseSlabs, validateSlabs } from '@/lib/drilling'
-import { todayLocalISO } from '@/lib/format'
+import {
+  calcSlabLineAmount,
+  calcDrillingAmount,
+  parseSlabs,
+  validateSlabs,
+  parseCostRate,
+  calcMaterialItemCostProfit,
+  summarizeMaterialCosts,
+} from '@/lib/drilling'
+import { formatCurrency, todayLocalISO } from '@/lib/format'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -11,18 +19,18 @@ import { useLang } from '@/contexts/LangContext'
 import { t } from '@/lib/i18n'
 
 export const DEFAULT_MATERIALS = [
-  { name: 'Depth',      qty: '', unit: 'ft',  rate: '', amount: '' }, // always auto-synced from Rate & Charges
-  { name: 'Recutting',  qty: '', unit: 'ft',  rate: '', amount: '' },
-  { name: 'Flushing',   qty: '', unit: 'ft',  rate: '', amount: '' },
-  { name: 'Welding',    qty: '', unit: 'nos', rate: '', amount: '' },
-  { name: 'Filter',     qty: '', unit: 'nos', rate: '', amount: '' },
-  { name: 'PVC 8"',     qty: '', unit: 'ft',  rate: '', amount: '' },
-  { name: 'PVC 9"',     qty: '', unit: 'ft',  rate: '', amount: '' },
-  { name: 'MS 8/9"',    qty: '', unit: 'ft',  rate: '', amount: '' },
-  { name: 'MS 6"',      qty: '', unit: 'ft',  rate: '', amount: '' },
-  { name: 'MS 6.5"',    qty: '', unit: 'ft',  rate: '', amount: '' },
-  { name: 'Casing',     qty: '', unit: 'ft',  rate: '', amount: '' },
-  { name: 'Additional', qty: '', unit: 'nos', rate: '', amount: '' },
+  { name: 'Depth',      qty: '', unit: 'ft',  rate: '', cost_rate: '', amount: '' }, // always auto-synced from Rate & Charges
+  { name: 'Recutting',  qty: '', unit: 'ft',  rate: '', cost_rate: '', amount: '' },
+  { name: 'Flushing',   qty: '', unit: 'ft',  rate: '', cost_rate: '', amount: '' },
+  { name: 'Welding',    qty: '', unit: 'nos', rate: '', cost_rate: '', amount: '' },
+  { name: 'Filter',     qty: '', unit: 'nos', rate: '', cost_rate: '', amount: '' },
+  { name: 'PVC 8"',     qty: '', unit: 'ft',  rate: '', cost_rate: '', amount: '' },
+  { name: 'PVC 9"',     qty: '', unit: 'ft',  rate: '', cost_rate: '', amount: '' },
+  { name: 'MS 8/9"',    qty: '', unit: 'ft',  rate: '', cost_rate: '', amount: '' },
+  { name: 'MS 6"',      qty: '', unit: 'ft',  rate: '', cost_rate: '', amount: '' },
+  { name: 'MS 6.5"',    qty: '', unit: 'ft',  rate: '', cost_rate: '', amount: '' },
+  { name: 'Casing',     qty: '', unit: 'ft',  rate: '', cost_rate: '', amount: '' },
+  { name: 'Additional', qty: '', unit: 'nos', rate: '', cost_rate: '', amount: '' },
 ]
 
 export function isDepthRow(item) {
@@ -32,12 +40,16 @@ export function isDepthRow(item) {
 
 export function normalizeLineItems(savedItems) {
   if (!savedItems || savedItems.length === 0) return DEFAULT_MATERIALS.map(m => ({ ...m }))
-  const depthIdx = savedItems.findIndex(it => isDepthRow(it))
+  const withCost = savedItems.map(it => ({
+    ...it,
+    cost_rate: it?.cost_rate !== undefined && it?.cost_rate !== null && it?.cost_rate !== '' ? String(it.cost_rate) : '',
+  }))
+  const depthIdx = withCost.findIndex(it => isDepthRow(it))
   if (depthIdx === -1) {
-    return [{ name: 'Depth', qty: '', unit: 'ft', rate: '', amount: '' }, ...savedItems]
+    return [{ name: 'Depth', qty: '', unit: 'ft', rate: '', cost_rate: '', amount: '' }, ...withCost]
   }
-  if (depthIdx === 0) return [...savedItems]
-  const result = [...savedItems]
+  if (depthIdx === 0) return withCost
+  const result = [...withCost]
   const [depthRow] = result.splice(depthIdx, 1)
   return [depthRow, ...result]
 }
@@ -110,6 +122,15 @@ export function validateMeasurements(m, { requireDepth = false } = {}) {
       if (slabErrs.length > 0) return slabErrs[0]
     }
   }
+  for (const it of (m?.lineItems || [])) {
+    if (isDepthRow(it)) continue
+    if (it.cost_rate !== '' && it.cost_rate !== null && it.cost_rate !== undefined) {
+      const c = Number(it.cost_rate)
+      if (!Number.isFinite(c) || c < 0) {
+        return `My Cost Rate for "${it.name || 'material'}" must be 0 or greater`
+      }
+    }
+  }
   return null
 }
 
@@ -122,7 +143,14 @@ export function buildMeasurementsPayload(m, { includeNotes = false } = {}) {
   const rateMode = m?.rateMode || 'single'
 
   const normalizedItems = (m?.lineItems || []).map(item => {
-    if (!isDepthRow(item)) return item
+    if (!isDepthRow(item)) {
+      const parsedCost = parseCostRate(item.cost_rate)
+      const cleaned = {
+        ...item,
+        cost_rate: parsedCost !== null ? parsedCost : '',
+      }
+      return cleaned
+    }
     if (rateMode === 'single') {
       return {
         ...item,
@@ -188,6 +216,7 @@ export default function JobMeasurementsEditor({
   const setField = (k, v) => onChange({ ...m, [k]: v })
 
   const { depth, drillingAmount, grandTotal } = computeMeasurementTotals(m)
+  const materialCostSummary = summarizeMaterialCosts((m.lineItems || []).filter(it => !isDepthRow(it)))
   const anySlabEntered = m.rateMode === 'slabs' && (m.slabs || []).some(s => s.to !== '' || s.rate !== '')
   const slabErrors = anySlabEntered ? validateSlabs(m.slabs || []) : []
 
@@ -205,7 +234,7 @@ export default function JobMeasurementsEditor({
     setField('lineItems', (m.lineItems || []).map((item, i) => (i === idx ? { ...item, [key]: val } : item)))
   }
   function addItem() {
-    setField('lineItems', [...(m.lineItems || []), { name: '', qty: '', unit: '', rate: '' }])
+    setField('lineItems', [...(m.lineItems || []), { name: '', qty: '', unit: '', rate: '', cost_rate: '' }])
   }
   function removeItem(idx) {
     setField('lineItems', (m.lineItems || []).filter((_, i) => i !== idx))
@@ -367,26 +396,26 @@ export default function JobMeasurementsEditor({
       <TabsContent value="materials" className="space-y-4 px-1">
         <div className="rounded-md bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 px-3 py-2 text-xs text-blue-700 dark:text-blue-300">
           💡 <strong>Depth</strong> is auto-calculated from Rate &amp; Charges tab ({m.rateMode === 'slabs' ? 'Multiple Slabs' : m.rateMode === 'manual' ? 'Manual Amount' : 'Single Rate'}).
-          Enter quantities and rates for pipes, services and other materials below.
+          Enter customer selling rates below, and optionally enter <strong>My Cost Rate (₹)</strong> to track actual material cost &amp; profit margin (leave blank for default 100% calculation).
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full text-sm min-w-[480px]">
+          <table className="w-full text-sm min-w-[620px]">
             <thead>
               <tr className="border-b">
                 <th className="text-left pb-2 font-medium text-muted-foreground">{t('item_name', lang)}</th>
                 <th className="text-left pb-2 font-medium text-muted-foreground w-20">{t('qty_ft', lang)}</th>
-                <th className="text-left pb-2 font-medium text-muted-foreground w-20">{t('unit', lang)}</th>
-                <th className="text-left pb-2 font-medium text-muted-foreground w-24">{t('rate', lang)} (₹)</th>
-                <th className="text-left pb-2 font-medium text-muted-foreground w-24">{amountLabel}</th>
-                <th className="w-8"></th>
+                <th className="text-left pb-2 font-medium text-muted-foreground w-16">{t('unit', lang)}</th>
+                <th className="text-left pb-2 font-medium text-muted-foreground w-24">Selling Rate (₹)</th>
+                <th className="text-left pb-2 font-medium text-amber-600 dark:text-amber-400 w-28">My Cost Rate (₹)</th>
+                <th className="text-right pb-2 font-medium text-muted-foreground min-w-[125px]">Customer Amt (₹)</th>
+                <th className="w-7"></th>
               </tr>
             </thead>
             <tbody className="space-y-1">
               {(m.lineItems || []).map((item, idx) => {
                 const isDepth = isDepthRow(item)
-                const amt = isDepth
-                  ? drillingAmount
-                  : (parseFloat(item.qty) || 0) * (parseFloat(item.rate) || 0)
+                const matCalc = isDepth ? null : calcMaterialItemCostProfit(item)
+                const amt = isDepth ? drillingAmount : matCalc.customerAmount
                 return (
                   <tr key={idx} className={`border-b border-muted/50 ${isDepth ? 'bg-blue-50/50 dark:bg-blue-900/10' : ''}`}>
                     <td className="py-1 pr-2">
@@ -416,9 +445,30 @@ export default function JobMeasurementsEditor({
                       }
                     </td>
                     <td className="py-1 pr-2">
-                      <span className={`font-medium ${isDepth ? 'text-blue-700 dark:text-blue-400' : ''}`}>₹{amt.toFixed(2)}</span>
+                      {isDepth
+                        ? <span className="text-xs pl-2 text-muted-foreground">—</span>
+                        : <Input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={item.cost_rate ?? ''}
+                            onChange={e => updateItem(idx, 'cost_rate', e.target.value)}
+                            placeholder="Optional"
+                            className="h-8 border-amber-500/30 focus-visible:ring-amber-500/40"
+                          />
+                      }
                     </td>
-                    <td className="py-1">
+                    <td className="py-1 pr-2 text-right">
+                      <div className={`font-medium tabular-nums ${isDepth ? 'text-blue-700 dark:text-blue-400' : ''}`}>
+                        ₹{amt.toFixed(2)}
+                      </div>
+                      {!isDepth && matCalc?.hasCustomCost && (
+                        <div className={`text-[10.5px] leading-tight tabular-nums mt-0.5 ${matCalc.profit >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
+                          Cost ₹{matCalc.actualCost.toFixed(2)} · Profit ₹{matCalc.profit.toFixed(2)} ({matCalc.marginPct}%)
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-1 text-center">
                       {!isDepth && (
                         <button type="button" onClick={() => removeItem(idx)} className="text-red-400 hover:text-red-600">
                           <Trash2 className="h-4 w-4" />
@@ -447,6 +497,36 @@ export default function JobMeasurementsEditor({
           <span className="text-sm font-medium text-green-700 dark:text-green-300">{t('grand_total', lang)}</span>
           <span className="text-lg font-bold text-green-800 dark:text-green-200">₹{grandTotal.toFixed(2)}</span>
         </div>
+
+        {materialCostSummary.hasCustomCosts && (
+          <div className="rounded-lg border border-amber-500/30 bg-amber-500/[0.06] px-4 py-3 space-y-2">
+            <p className="text-xs font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-400">
+              Custom Material Cost &amp; Profit Summary ({materialCostSummary.customCostItemCount} {materialCostSummary.customCostItemCount === 1 ? 'item' : 'items'})
+            </p>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs tabular-nums">
+              <div>
+                <p className="text-muted-foreground">Customer Selling</p>
+                <p className="font-semibold text-sm">{formatCurrency(materialCostSummary.materialSellingAmt)}</p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">Actual Cost</p>
+                <p className="font-semibold text-sm text-amber-600 dark:text-amber-400">{formatCurrency(materialCostSummary.actualMaterialCost)}</p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">Material Profit</p>
+                <p className={`font-bold text-sm ${materialCostSummary.materialProfit >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
+                  {formatCurrency(materialCostSummary.materialProfit)}
+                </p>
+              </div>
+              <div>
+                <p className="text-muted-foreground">Gross Margin</p>
+                <p className={`font-bold text-sm ${(materialCostSummary.marginPct ?? 0) >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
+                  {materialCostSummary.marginPct !== null ? `${materialCostSummary.marginPct}%` : '—'}
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
       </TabsContent>
     </Tabs>
   )
