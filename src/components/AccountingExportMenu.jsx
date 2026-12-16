@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog'
 import {
-  Download, ChevronDown, FileSpreadsheet, FileText, FileDown,
+  Download, ChevronDown, FileSpreadsheet, FileText, FileDown, FileStack,
   Share2, MessageCircle, Loader2, CheckCircle2, Info, ExternalLink
 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -26,12 +26,13 @@ export default function AccountingExportMenu({
   onExportExcel,
   onExportCSV,
   onGeneratePDF,
+  onGenerateAccountPDF,
   shareMeta = {},
   buttonSize = 'sm',
   buttonClassName = '',
 }) {
-  const [busyFormat, setBusyFormat] = useState(null) // 'excel' | 'csv' | 'pdf' | null
-  const [pdfResult, setPdfResult]   = useState(null) // { blob, file, filename, url, pageCount }
+  const [busyFormat, setBusyFormat] = useState(null) // 'excel' | 'csv' | 'pdf' | 'account-pdf' | null
+  const [pdfResult, setPdfResult]   = useState(null) // { blob, file, filename, url, pageCount, kind }
   const [sharing, setSharing]       = useState(false)
 
   // Clean up object URL when modal closes or unmounts
@@ -76,14 +77,32 @@ export default function AccountingExportMenu({
     setBusyFormat('pdf')
     try {
       const res = await onGeneratePDF()
-      setPdfResult(res)
-      toast.success(`${reportBadgeLabel} PDF generated (${res.pageCount} ${res.pageCount === 1 ? 'page' : 'pages'})`)
+      setPdfResult({ ...res, kind: 'normal' })
+      toast.success(`${reportBadgeLabel} Normal PDF generated (${res.pageCount} ${res.pageCount === 1 ? 'page' : 'pages'})`)
     } catch (e) {
       toast.error(e?.message || 'PDF generation failed')
     } finally {
       setBusyFormat(null)
     }
   }
+
+  async function handleAccountPDF() {
+    if (busyFormat || !onGenerateAccountPDF) return
+    setBusyFormat('account-pdf')
+    try {
+      const res = await onGenerateAccountPDF()
+      setPdfResult({ ...res, kind: 'account' })
+      toast.success(`${reportBadgeLabel} Account PDF generated (${res.pageCount} ${res.pageCount === 1 ? 'page' : 'pages'})`)
+    } catch (e) {
+      toast.error(e?.message || 'Account PDF generation failed')
+    } finally {
+      setBusyFormat(null)
+    }
+  }
+
+  const activeReportTitle = pdfResult?.kind === 'account'
+    ? (shareMeta.accountReportTitle || `${reportBadgeLabel.toUpperCase()} — ACCOUNT REPORT`)
+    : (shareMeta.reportTitle || `${reportBadgeLabel} Report`)
 
   const nativeShareSupported = Boolean(pdfResult?.file && canNativeSharePdfFile(pdfResult.file))
 
@@ -92,7 +111,7 @@ export default function AccountingExportMenu({
     setSharing(true)
     try {
       const msg = buildWhatsAppReportMessage({
-        reportTitle:  shareMeta.reportTitle || `${reportBadgeLabel} Report`,
+        reportTitle:  activeReportTitle,
         vehicleName:  shareMeta.vehicleName,
         vehicleReg:   shareMeta.vehicleReg,
         periodLabel:  shareMeta.periodLabel,
@@ -101,7 +120,7 @@ export default function AccountingExportMenu({
       })
       const out = await sharePdfNative({
         file:  pdfResult.file,
-        title: `${shareMeta.reportTitle || reportBadgeLabel} — ${shareMeta.vehicleName || ''}`.trim(),
+        title: `${activeReportTitle} — ${shareMeta.vehicleName || ''}`.trim(),
         text:  msg,
       })
       if (out.shared) {
@@ -121,7 +140,7 @@ export default function AccountingExportMenu({
     // Always download the real PDF first so user can attach it in WhatsApp
     downloadGeneratedPdf(pdfResult.blob, pdfResult.filename)
     const msg = buildWhatsAppReportMessage({
-      reportTitle:  shareMeta.reportTitle || `${reportBadgeLabel} Report`,
+      reportTitle:  activeReportTitle,
       vehicleName:  shareMeta.vehicleName,
       vehicleReg:   shareMeta.vehicleReg,
       periodLabel:  shareMeta.periodLabel,
@@ -149,7 +168,13 @@ export default function AccountingExportMenu({
             {busyFormat ? (
               <>
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                <span>{busyFormat === 'pdf' ? 'Generating PDF…' : 'Exporting…'}</span>
+                <span>
+                  {busyFormat === 'account-pdf'
+                    ? 'Generating Account PDF…'
+                    : busyFormat === 'pdf'
+                      ? 'Generating PDF…'
+                      : 'Exporting…'}
+                </span>
               </>
             ) : (
               <>
@@ -178,7 +203,7 @@ export default function AccountingExportMenu({
               className="flex cursor-pointer select-none items-center gap-2.5 rounded-md px-2.5 py-2 text-xs sm:text-sm outline-none transition-colors hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground"
             >
               <FileSpreadsheet className="h-4 w-4 text-green-600 dark:text-green-400 shrink-0" />
-              <span>Export as Excel (.xlsx)</span>
+              <span>Export Excel (.xlsx)</span>
             </DropdownMenu.Item>
 
             <DropdownMenu.Item
@@ -187,8 +212,10 @@ export default function AccountingExportMenu({
               className="flex cursor-pointer select-none items-center gap-2.5 rounded-md px-2.5 py-2 text-xs sm:text-sm outline-none transition-colors hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground"
             >
               <FileText className="h-4 w-4 text-blue-500 dark:text-blue-400 shrink-0" />
-              <span>Export as CSV (.csv)</span>
+              <span>Export CSV (.csv)</span>
             </DropdownMenu.Item>
+
+            <DropdownMenu.Separator className="my-1 h-px bg-border" />
 
             <DropdownMenu.Item
               onSelect={handlePDF}
@@ -196,8 +223,25 @@ export default function AccountingExportMenu({
               className="flex cursor-pointer select-none items-center gap-2.5 rounded-md px-2.5 py-2 text-xs sm:text-sm outline-none transition-colors hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground"
             >
               <FileDown className="h-4 w-4 text-red-500 dark:text-red-400 shrink-0" />
-              <span>Export as PDF (.pdf)</span>
+              <div className="leading-tight">
+                <div>Normal PDF (.pdf)</div>
+                <div className="text-[10px] text-muted-foreground">Standard summary table</div>
+              </div>
             </DropdownMenu.Item>
+
+            {onGenerateAccountPDF && (
+              <DropdownMenu.Item
+                onSelect={handleAccountPDF}
+                data-testid={`${testPrefix}-account-pdf`}
+                className="flex cursor-pointer select-none items-center gap-2.5 rounded-md px-2.5 py-2 text-xs sm:text-sm outline-none transition-colors hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground"
+              >
+                <FileStack className="h-4 w-4 text-amber-500 dark:text-amber-400 shrink-0" />
+                <div className="leading-tight">
+                  <div>Account PDF (.pdf)</div>
+                  <div className="text-[10px] text-muted-foreground">With job-wise item breakdown</div>
+                </div>
+              </DropdownMenu.Item>
+            )}
           </DropdownMenu.Content>
         </DropdownMenu.Portal>
       </DropdownMenu.Root>
@@ -208,8 +252,11 @@ export default function AccountingExportMenu({
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 flex-wrap">
               <CheckCircle2 className="h-5 w-5 text-green-500 shrink-0" />
-              <span>{shareMeta.reportTitle || `${reportBadgeLabel} Report`} Ready</span>
+              <span>{activeReportTitle} Ready</span>
               <Badge variant="outline" className="text-xs font-normal">{reportBadgeLabel}</Badge>
+              {pdfResult?.kind === 'account' && (
+                <Badge variant="secondary" className="text-xs font-normal">Account PDF</Badge>
+              )}
             </DialogTitle>
             <DialogDescription className="text-xs">
               {shareMeta.vehicleName}{shareMeta.vehicleReg ? ` (${shareMeta.vehicleReg})` : ''} · {shareMeta.periodLabel || 'All Time'}

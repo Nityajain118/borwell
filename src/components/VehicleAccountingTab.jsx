@@ -7,9 +7,11 @@ import {
   downloadJobAccountingCSV,
   downloadJobAccountingExcel,
   generateJobAccountingPDF,
+  generateJobAccountPDF,
   downloadFullAccountingCSV,
   downloadFullAccountingExcel,
   generateFullAccountingPDF,
+  generateFullAccountPDF,
 } from '@/lib/vehicleAccountingExport'
 import AccountingExportMenu from '@/components/AccountingExportMenu'
 import { formatCurrency, formatDate, todayLocalISO, startOfMonthLocalISO, startOfWeekLocalISO } from '@/lib/format'
@@ -38,15 +40,17 @@ const classifyItem = (name = '') => {
 }
 
 // ── Depth × Rate Display Cell ────────────────────────────────────────────────
-function DepthRateCell({ info }) {
+function DepthRateCell({ info, compact = false }) {
   const dr = formatDepthRateDisplay(info)
   if (dr.isDash) return <span className="text-muted-foreground font-normal">—</span>
   if (dr.isNA) return <span className="text-muted-foreground">N/A</span>
   return (
     <div className="leading-tight">
-      <div className="font-medium text-foreground whitespace-nowrap">{dr.primary}</div>
+      <div className={`font-medium text-foreground ${compact ? 'text-[11px] xl:text-xs whitespace-normal break-words' : 'text-xs xl:text-[13px] whitespace-nowrap'}`}>
+        {dr.primary}
+      </div>
       {dr.secondary && (
-        <div className={`text-[11px] text-muted-foreground leading-snug ${info?.mode === 'slabs' ? 'whitespace-normal' : 'whitespace-nowrap'}`}>
+        <div className={`${compact ? 'text-[10px]' : 'text-[10.5px]'} text-muted-foreground leading-snug ${info?.mode === 'slabs' || compact ? 'whitespace-normal break-words' : 'whitespace-nowrap'}`}>
           {dr.secondary}
         </div>
       )}
@@ -72,10 +76,17 @@ function InvoiceBreakdown({ invoice }) {
   let lineItems = []
   try { lineItems = invoice.line_items ? JSON.parse(invoice.line_items) : [] } catch {}
   const extraCharges = invoice.invoice_charges || []
+  const entityLabel = [invoice?.customers?.name, invoice?.customers?.village]
+    .map(v => String(v || '').trim())
+    .filter(Boolean)
+    .join(' – ')
 
   return (
-    <div className="bg-muted/20 border-t px-4 py-3 space-y-2">
-      <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Item-wise Breakdown</p>
+    <div className="bg-muted/20 border-t px-3 py-2.5 space-y-2 w-full">
+      <p className="text-xs font-semibold text-muted-foreground tracking-wide mb-2 break-words">
+        <span className="uppercase">Item-wise Breakdown</span>
+        {entityLabel && <span className="ml-1 text-foreground/90">({entityLabel})</span>}
+      </p>
       <div className="space-y-1">
         {lineItems.length === 0 && Number(invoice.basic_amount) > 0 && (
           <div className="flex justify-between text-xs py-0.5">
@@ -472,8 +483,14 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                 summary,
                 meta: { vehicleName, vehicleReg, periodLabel },
               })}
+              onGenerateAccountPDF={() => generateJobAccountPDF({
+                invoices,
+                summary,
+                meta: { vehicleName, vehicleReg, periodLabel },
+              })}
               shareMeta={{
                 reportTitle: 'JOB ACCOUNTING REPORT',
+                accountReportTitle: 'JOB ACCOUNTING — ACCOUNT REPORT',
                 vehicleName,
                 vehicleReg,
                 periodLabel,
@@ -494,22 +511,22 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
           {!isLoading && invoices.length > 0 && (
             <>
               {/* Desktop table */}
-              <div className="hidden md:block rounded-lg border overflow-x-auto">
-                <table className="w-full text-sm">
+              <div className="hidden md:block rounded-lg border overflow-x-auto bg-card">
+                <table className="w-full text-xs xl:text-[13px] border-collapse">
                   <thead className="bg-muted/50">
                     <tr>
-                      <th className="text-center p-3 font-medium w-12 whitespace-nowrap">S.No.</th>
-                      <th className="text-left p-3 font-medium whitespace-nowrap">Date</th>
-                      <th className="text-left p-3 font-medium whitespace-nowrap">Customer</th>
-                      <th className="text-left p-3 font-medium whitespace-nowrap">Village</th>
-                      <th className="text-left p-3 font-medium whitespace-nowrap">Invoice</th>
-                      <th className="text-left p-3 font-medium whitespace-nowrap">Depth × Rate</th>
-                      <th className="text-right p-3 font-medium whitespace-nowrap">Total</th>
-                      <th className="text-right p-3 font-medium text-green-500 whitespace-nowrap">Svc Comm</th>
-                      <th className="text-right p-3 font-medium text-blue-400 whitespace-nowrap">Pipe Share</th>
-                      <th className="text-right p-3 font-medium text-green-600 whitespace-nowrap">Co. Share</th>
-                      <th className="text-right p-3 font-medium text-orange-400 whitespace-nowrap">Owner Share</th>
-                      <th className="p-3 w-8"></th>
+                      <th className="text-center px-1.5 py-2.5 font-medium w-8 whitespace-nowrap">S.No.</th>
+                      <th className="text-left px-1.5 xl:px-2 py-2.5 font-medium whitespace-nowrap">Date</th>
+                      <th className="text-left px-1.5 xl:px-2 py-2.5 font-medium">Customer</th>
+                      <th className="text-left px-1.5 xl:px-2 py-2.5 font-medium">Village</th>
+                      <th className="text-left px-1.5 xl:px-2 py-2.5 font-medium whitespace-nowrap">Invoice</th>
+                      <th className="text-left px-1.5 xl:px-2 py-2.5 font-medium whitespace-nowrap">Depth × Rate</th>
+                      <th className="text-right px-1.5 xl:px-2 py-2.5 font-medium whitespace-nowrap">Total</th>
+                      <th className="text-right px-1.5 xl:px-2 py-2.5 font-medium text-green-500 whitespace-nowrap">Svc Comm</th>
+                      <th className="text-right px-1.5 xl:px-2 py-2.5 font-medium text-blue-400 whitespace-nowrap">Pipe Share</th>
+                      <th className="text-right px-1.5 xl:px-2 py-2.5 font-medium text-green-600 dark:text-green-400 whitespace-nowrap">Co. Share</th>
+                      <th className="text-right px-1.5 xl:px-2 py-2.5 font-medium text-orange-400 whitespace-nowrap">Owner Share</th>
+                      <th className="px-1 py-2.5 w-6"></th>
                     </tr>
                   </thead>
                   <tbody className="tabular-nums">
@@ -517,32 +534,32 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                       <React.Fragment key={inv.id}>
                         <tr className="border-t hover:bg-muted/30 cursor-pointer transition-colors"
                             onClick={()=>setExpanded(expanded===inv.id?null:inv.id)}>
-                          <td className="p-3 text-center text-muted-foreground">{idx + 1}</td>
-                          <td className="p-3 text-muted-foreground whitespace-nowrap">{formatDate(inv.invoice_date)}</td>
-                          <td className="p-3 font-medium">{inv.customers?.name}</td>
-                          <td className="p-3 text-muted-foreground">{inv.customers?.village}</td>
-                          <td className="p-3 whitespace-nowrap"><Badge variant="outline" className="text-xs">{inv.invoice_number||'—'}</Badge></td>
-                          <td className="p-3"><DepthRateCell info={extractJobDepthRate(inv)} /></td>
-                          <td className="p-3 text-right font-semibold whitespace-nowrap">{formatCurrency(inv.final_amount)}</td>
-                          <td className="p-3 text-right text-green-500 whitespace-nowrap">{formatCurrency(inv.serviceCommission)}</td>
-                          <td className="p-3 text-right text-blue-400 whitespace-nowrap">{formatCurrency(inv.pipeShare)}</td>
-                          <td className="p-3 text-right font-bold text-green-600 whitespace-nowrap">{formatCurrency(inv.totalCompanyShare)}</td>
-                          <td className="p-3 text-right font-bold text-orange-400 whitespace-nowrap">{formatCurrency(inv.vehicleOwnerShare)}</td>
-                          <td className="p-3 text-center">{expanded===inv.id?<ChevronDown className="h-4 w-4"/>:<ChevronRight className="h-4 w-4"/>}</td>
+                          <td className="px-1.5 py-2 text-center text-muted-foreground">{idx + 1}</td>
+                          <td className="px-1.5 xl:px-2 py-2 text-muted-foreground whitespace-nowrap">{formatDate(inv.invoice_date)}</td>
+                          <td className="px-1.5 xl:px-2 py-2 font-medium break-words max-w-[130px] leading-snug">{inv.customers?.name}</td>
+                          <td className="px-1.5 xl:px-2 py-2 text-muted-foreground break-words max-w-[100px] leading-snug">{inv.customers?.village}</td>
+                          <td className="px-1.5 xl:px-2 py-2 whitespace-nowrap"><Badge variant="outline" className="text-[11px] px-1.5 py-0 font-mono">{inv.invoice_number||'—'}</Badge></td>
+                          <td className="px-1.5 xl:px-2 py-2 max-w-[155px]"><DepthRateCell info={extractJobDepthRate(inv)} /></td>
+                          <td className="px-1.5 xl:px-2 py-2 text-right font-semibold whitespace-nowrap">{formatCurrency(inv.final_amount)}</td>
+                          <td className="px-1.5 xl:px-2 py-2 text-right text-green-500 whitespace-nowrap">{formatCurrency(inv.serviceCommission)}</td>
+                          <td className="px-1.5 xl:px-2 py-2 text-right text-blue-400 whitespace-nowrap">{formatCurrency(inv.pipeShare)}</td>
+                          <td className="px-1.5 xl:px-2 py-2 text-right font-bold text-green-600 dark:text-green-400 whitespace-nowrap">{formatCurrency(inv.totalCompanyShare)}</td>
+                          <td className="px-1.5 xl:px-2 py-2 text-right font-bold text-orange-400 whitespace-nowrap">{formatCurrency(inv.vehicleOwnerShare)}</td>
+                          <td className="px-1 py-2 text-center">{expanded===inv.id?<ChevronDown className="h-3.5 w-3.5 inline"/>:<ChevronRight className="h-3.5 w-3.5 inline"/>}</td>
                         </tr>
                         {expanded===inv.id && (
                           <tr><td colSpan={12} className="p-0"><InvoiceBreakdown invoice={inv}/></td></tr>
                         )}
                       </React.Fragment>
                     ))}
-                    <tr className="border-t bg-muted/60 font-bold text-sm">
-                      <td colSpan={6} className="p-3 text-right">Total</td>
-                      <td className="p-3 text-right whitespace-nowrap">{formatCurrency(summary.totalInv)}</td>
-                      <td className="p-3 text-right text-green-500 whitespace-nowrap">{formatCurrency(summary.totalSvcComm)}</td>
-                      <td className="p-3 text-right text-blue-400 whitespace-nowrap">{formatCurrency(summary.totalPipeShare)}</td>
-                      <td className="p-3 text-right text-green-600 whitespace-nowrap">{formatCurrency(summary.totalCoShare)}</td>
-                      <td className="p-3 text-right text-orange-400 whitespace-nowrap">{formatCurrency(summary.totalOwner)}</td>
-                      <td></td>
+                    <tr className="border-t bg-muted/60 font-bold text-xs xl:text-[13px]">
+                      <td colSpan={6} className="px-2 py-2.5 text-right">Total</td>
+                      <td className="px-1.5 xl:px-2 py-2.5 text-right whitespace-nowrap">{formatCurrency(summary.totalInv)}</td>
+                      <td className="px-1.5 xl:px-2 py-2.5 text-right text-green-500 whitespace-nowrap">{formatCurrency(summary.totalSvcComm)}</td>
+                      <td className="px-1.5 xl:px-2 py-2.5 text-right text-blue-400 whitespace-nowrap">{formatCurrency(summary.totalPipeShare)}</td>
+                      <td className="px-1.5 xl:px-2 py-2.5 text-right text-green-600 dark:text-green-400 whitespace-nowrap">{formatCurrency(summary.totalCoShare)}</td>
+                      <td className="px-1.5 xl:px-2 py-2.5 text-right text-orange-400 whitespace-nowrap">{formatCurrency(summary.totalOwner)}</td>
+                      <td className="px-1"></td>
                     </tr>
                   </tbody>
                 </table>
@@ -710,8 +727,13 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                   fullAccounting,
                   meta: { vehicleName, vehicleReg, periodLabel, from, sortOrder: fullSortOrder },
                 })}
+                onGenerateAccountPDF={() => generateFullAccountPDF({
+                  fullAccounting,
+                  meta: { vehicleName, vehicleReg, periodLabel, from, sortOrder: fullSortOrder },
+                })}
                 shareMeta={{
                   reportTitle: 'FULL ACCOUNTING REPORT',
+                  accountReportTitle: 'FULL ACCOUNTING — ACCOUNT REPORT',
                   vehicleName,
                   vehicleReg,
                   periodLabel,
@@ -733,35 +755,35 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
             <p className="text-center py-8 text-muted-foreground">No accounting transactions found for this period.</p>
           ) : (
             <div className="rounded-lg border overflow-x-auto bg-card">
-              <table className="w-full text-xs sm:text-[13px] min-w-[1080px]">
+              <table className="w-full text-[11px] xl:text-xs min-w-[920px] lg:min-w-0 border-collapse">
                 <thead className="bg-muted/50">
                   <tr>
-                    <th className="text-center px-2 py-2.5 font-medium whitespace-nowrap w-10">S.No.</th>
-                    <th className="text-left px-2 py-2.5 font-medium whitespace-nowrap">Date</th>
-                    <th className="text-left px-2 py-2.5 font-medium whitespace-nowrap">Particulars</th>
-                    <th className="text-left px-2 py-2.5 font-medium whitespace-nowrap">Customer / Village</th>
-                    <th className="text-left px-2 py-2.5 font-medium whitespace-nowrap">Invoice / Ref</th>
-                    <th className="text-left px-2 py-2.5 font-medium whitespace-nowrap">Depth × Rate</th>
-                    <th className="text-right px-2 py-2.5 font-medium whitespace-nowrap">Job Amount</th>
-                    <th className="text-right px-2 py-2.5 font-medium text-green-500 whitespace-nowrap">Svc Comm</th>
-                    <th className="text-right px-2 py-2.5 font-medium text-blue-400 whitespace-nowrap">Pipe Share</th>
-                    <th className="text-right px-2 py-2.5 font-medium text-green-600 dark:text-green-400 whitespace-nowrap">Co. Share</th>
-                    <th className="text-right px-2 py-2.5 font-medium text-orange-400 whitespace-nowrap">Owner Share</th>
-                    <th className="text-right px-2 py-2.5 font-medium text-red-500 whitespace-nowrap">Fuel Expense</th>
-                    <th className="text-right px-2 py-2.5 font-medium text-red-500 whitespace-nowrap">Other Expense</th>
-                    <th className="text-right px-2 py-2.5 font-medium whitespace-nowrap">Balance</th>
+                    <th className="text-center px-1 xl:px-1.5 py-2 font-medium whitespace-nowrap w-7">S.No.</th>
+                    <th className="text-left px-1 xl:px-1.5 py-2 font-medium whitespace-nowrap">Date</th>
+                    <th className="text-left px-1 xl:px-1.5 py-2 font-medium">Particulars</th>
+                    <th className="text-left px-1 xl:px-1.5 py-2 font-medium">Customer / Village</th>
+                    <th className="text-left px-1 xl:px-1.5 py-2 font-medium whitespace-nowrap">Invoice / Ref</th>
+                    <th className="text-left px-1 xl:px-1.5 py-2 font-medium whitespace-nowrap">Depth × Rate</th>
+                    <th className="text-right px-1 xl:px-1.5 py-2 font-medium whitespace-nowrap">Job Amt</th>
+                    <th className="text-right px-1 xl:px-1.5 py-2 font-medium text-green-500 whitespace-nowrap">Svc Comm</th>
+                    <th className="text-right px-1 xl:px-1.5 py-2 font-medium text-blue-400 whitespace-nowrap">Pipe Share</th>
+                    <th className="text-right px-1 xl:px-1.5 py-2 font-medium text-green-600 dark:text-green-400 whitespace-nowrap">Co. Share</th>
+                    <th className="text-right px-1 xl:px-1.5 py-2 font-medium text-orange-400 whitespace-nowrap">Owner Share</th>
+                    <th className="text-right px-1 xl:px-1.5 py-2 font-medium text-red-500 whitespace-nowrap">Fuel Exp.</th>
+                    <th className="text-right px-1 xl:px-1.5 py-2 font-medium text-red-500 whitespace-nowrap">Other Exp.</th>
+                    <th className="text-right px-1 xl:px-1.5 py-2 font-medium whitespace-nowrap">Balance</th>
                   </tr>
                 </thead>
                 <tbody className="tabular-nums">
                   {/* Opening Balance (B/F) at top when Oldest First ↑ */}
                   {fullAccounting.hasOpeningBalance && fullSortOrder === 'asc' && (
-                    <tr className="border-t bg-muted/30 text-xs">
-                      <td className="px-2 py-2.5 text-center text-muted-foreground">—</td>
-                      <td className="px-2 py-2.5 text-muted-foreground whitespace-nowrap">{from ? formatDate(from) : '—'}</td>
-                      <td className="px-2 py-2.5 font-semibold text-muted-foreground" colSpan={11}>
+                    <tr className="border-t bg-muted/30 text-[11px] xl:text-xs">
+                      <td className="px-1 xl:px-1.5 py-2 text-center text-muted-foreground">—</td>
+                      <td className="px-1 xl:px-1.5 py-2 text-muted-foreground whitespace-nowrap">{from ? formatDate(from) : '—'}</td>
+                      <td className="px-1 xl:px-1.5 py-2 font-semibold text-muted-foreground" colSpan={11}>
                         Opening Balance (B/F from prior period)
                       </td>
-                      <td className={`px-2 py-2.5 text-right font-bold whitespace-nowrap ${fullAccounting.openingBalance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
+                      <td className={`px-1 xl:px-1.5 py-2 text-right font-bold whitespace-nowrap ${fullAccounting.openingBalance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
                         {formatCurrency(fullAccounting.openingBalance)}
                       </td>
                     </tr>
@@ -769,9 +791,9 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
 
                   {fullAccounting.rows.map((row, idx) => (
                     <tr key={row.id} className="border-t hover:bg-muted/30 transition-colors">
-                      <td className="px-2 py-2.5 text-center text-muted-foreground">{idx + 1}</td>
-                      <td className="px-2 py-2.5 text-muted-foreground whitespace-nowrap">{formatDate(row.date)}</td>
-                      <td className="px-2 py-2.5">
+                      <td className="px-1 xl:px-1.5 py-2 text-center text-muted-foreground">{idx + 1}</td>
+                      <td className="px-1 xl:px-1.5 py-2 text-muted-foreground whitespace-nowrap">{formatDate(row.date)}</td>
+                      <td className="px-1 xl:px-1.5 py-2 max-w-[115px] break-words">
                         <div className={`font-medium leading-tight ${
                           row.sourceType === 'job'
                             ? 'text-foreground'
@@ -782,45 +804,45 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                           {row.particulars}
                         </div>
                         {row.particularsSub && (
-                          <div className="text-[11px] text-muted-foreground mt-0.5 leading-snug">{row.particularsSub}</div>
+                          <div className="text-[10px] text-muted-foreground mt-0.5 leading-snug break-words">{row.particularsSub}</div>
                         )}
                       </td>
-                      <td className="px-2 py-2.5">
+                      <td className="px-1 xl:px-1.5 py-2 max-w-[110px] break-words">
                         <div className="font-medium leading-tight">{row.party}</div>
-                        {row.partySub && <div className="text-[11px] text-muted-foreground leading-snug">{row.partySub}</div>}
+                        {row.partySub && <div className="text-[10px] text-muted-foreground leading-snug">{row.partySub}</div>}
                       </td>
-                      <td className="px-2 py-2.5 whitespace-nowrap">
+                      <td className="px-1 xl:px-1.5 py-2 whitespace-nowrap">
                         {row.reference !== '—' ? (
-                          <Badge variant="outline" className="text-[11px] px-1.5 py-0 font-mono">{row.reference}</Badge>
+                          <Badge variant="outline" className="text-[10px] xl:text-[11px] px-1 py-0 font-mono">{row.reference}</Badge>
                         ) : (
                           <span className="text-muted-foreground">—</span>
                         )}
                       </td>
-                      <td className="px-2 py-2.5">
-                        <DepthRateCell info={row.depthRate} />
+                      <td className="px-1 xl:px-1.5 py-2 max-w-[125px]">
+                        <DepthRateCell info={row.depthRate} compact />
                       </td>
-                      <td className="px-2 py-2.5 text-right font-semibold whitespace-nowrap">
+                      <td className="px-1 xl:px-1.5 py-2 text-right font-semibold whitespace-nowrap">
                         {row.jobAmount != null ? formatCurrency(row.jobAmount) : <span className="text-muted-foreground font-normal">—</span>}
                       </td>
-                      <td className="px-2 py-2.5 text-right text-green-500 whitespace-nowrap">
+                      <td className="px-1 xl:px-1.5 py-2 text-right text-green-500 whitespace-nowrap">
                         {row.svcComm != null ? formatCurrency(row.svcComm) : <span className="text-muted-foreground">—</span>}
                       </td>
-                      <td className="px-2 py-2.5 text-right text-blue-400 whitespace-nowrap">
+                      <td className="px-1 xl:px-1.5 py-2 text-right text-blue-400 whitespace-nowrap">
                         {row.pipeShare != null ? formatCurrency(row.pipeShare) : <span className="text-muted-foreground">—</span>}
                       </td>
-                      <td className="px-2 py-2.5 text-right font-bold text-green-600 dark:text-green-400 whitespace-nowrap">
+                      <td className="px-1 xl:px-1.5 py-2 text-right font-bold text-green-600 dark:text-green-400 whitespace-nowrap">
                         {row.coShare != null ? formatCurrency(row.coShare) : <span className="text-muted-foreground font-normal">—</span>}
                       </td>
-                      <td className="px-2 py-2.5 text-right font-bold text-orange-400 whitespace-nowrap">
+                      <td className="px-1 xl:px-1.5 py-2 text-right font-bold text-orange-400 whitespace-nowrap">
                         {row.ownerShare != null ? formatCurrency(row.ownerShare) : <span className="text-muted-foreground font-normal">—</span>}
                       </td>
-                      <td className="px-2 py-2.5 text-right font-semibold text-red-500 whitespace-nowrap">
+                      <td className="px-1 xl:px-1.5 py-2 text-right font-semibold text-red-500 whitespace-nowrap">
                         {row.fuelExpense != null ? formatCurrency(row.fuelExpense) : <span className="text-muted-foreground font-normal">—</span>}
                       </td>
-                      <td className="px-2 py-2.5 text-right font-semibold text-red-500 whitespace-nowrap">
+                      <td className="px-1 xl:px-1.5 py-2 text-right font-semibold text-red-500 whitespace-nowrap">
                         {row.otherExpense != null ? formatCurrency(row.otherExpense) : <span className="text-muted-foreground font-normal">—</span>}
                       </td>
-                      <td className={`px-2 py-2.5 text-right font-bold whitespace-nowrap ${row.balance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
+                      <td className={`px-1 xl:px-1.5 py-2 text-right font-bold whitespace-nowrap ${row.balance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
                         {formatCurrency(row.balance)}
                       </td>
                     </tr>
@@ -828,29 +850,29 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
 
                   {/* Opening Balance (B/F) below oldest row when Newest First ↓ */}
                   {fullAccounting.hasOpeningBalance && fullSortOrder === 'desc' && (
-                    <tr className="border-t bg-muted/30 text-xs">
-                      <td className="px-2 py-2.5 text-center text-muted-foreground">—</td>
-                      <td className="px-2 py-2.5 text-muted-foreground whitespace-nowrap">{from ? formatDate(from) : '—'}</td>
-                      <td className="px-2 py-2.5 font-semibold text-muted-foreground" colSpan={11}>
+                    <tr className="border-t bg-muted/30 text-[11px] xl:text-xs">
+                      <td className="px-1 xl:px-1.5 py-2 text-center text-muted-foreground">—</td>
+                      <td className="px-1 xl:px-1.5 py-2 text-muted-foreground whitespace-nowrap">{from ? formatDate(from) : '—'}</td>
+                      <td className="px-1 xl:px-1.5 py-2 font-semibold text-muted-foreground" colSpan={11}>
                         Opening Balance (B/F from prior period)
                       </td>
-                      <td className={`px-2 py-2.5 text-right font-bold whitespace-nowrap ${fullAccounting.openingBalance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
+                      <td className={`px-1 xl:px-1.5 py-2 text-right font-bold whitespace-nowrap ${fullAccounting.openingBalance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
                         {formatCurrency(fullAccounting.openingBalance)}
                       </td>
                     </tr>
                   )}
 
                   {/* Total Row (ALWAYS pinned at bottom regardless of sort order) */}
-                  <tr className="border-t bg-muted/60 font-bold text-xs sm:text-[13px]">
-                    <td colSpan={6} className="px-2 py-2.5 text-right">Total</td>
-                    <td className="px-2 py-2.5 text-right whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalJobRevenue)}</td>
-                    <td className="px-2 py-2.5 text-right text-green-500 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalServiceComm)}</td>
-                    <td className="px-2 py-2.5 text-right text-blue-400 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalPipeShare)}</td>
-                    <td className="px-2 py-2.5 text-right text-green-600 dark:text-green-400 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalCompanyShare)}</td>
-                    <td className="px-2 py-2.5 text-right text-orange-400 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalOwnerShare)}</td>
-                    <td className="px-2 py-2.5 text-right text-red-500 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalFuel)}</td>
-                    <td className="px-2 py-2.5 text-right text-red-500 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalOtherExpenses)}</td>
-                    <td className={`px-2 py-2.5 text-right whitespace-nowrap ${fullAccounting.closingBalance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
+                  <tr className="border-t bg-muted/60 font-bold text-[11px] xl:text-xs">
+                    <td colSpan={6} className="px-1.5 py-2.5 text-right">Total</td>
+                    <td className="px-1 xl:px-1.5 py-2.5 text-right whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalJobRevenue)}</td>
+                    <td className="px-1 xl:px-1.5 py-2.5 text-right text-green-500 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalServiceComm)}</td>
+                    <td className="px-1 xl:px-1.5 py-2.5 text-right text-blue-400 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalPipeShare)}</td>
+                    <td className="px-1 xl:px-1.5 py-2.5 text-right text-green-600 dark:text-green-400 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalCompanyShare)}</td>
+                    <td className="px-1 xl:px-1.5 py-2.5 text-right text-orange-400 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalOwnerShare)}</td>
+                    <td className="px-1 xl:px-1.5 py-2.5 text-right text-red-500 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalFuel)}</td>
+                    <td className="px-1 xl:px-1.5 py-2.5 text-right text-red-500 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalOtherExpenses)}</td>
+                    <td className={`px-1 xl:px-1.5 py-2.5 text-right whitespace-nowrap ${fullAccounting.closingBalance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
                       {formatCurrency(fullAccounting.closingBalance)}
                     </td>
                   </tr>

@@ -125,6 +125,8 @@ export function buildVehicleFullAccounting(
       // Fuel meta
       fuelKind:       null,
       litres:         0,
+      // Raw invoice reference for item-wise Account PDF breakdown (read-only)
+      invoice:        inv,
     })
   }
 
@@ -177,6 +179,7 @@ export function buildVehicleFullAccounting(
       delta:          -amt,
       fuelKind:       kind,
       litres:         Number.isFinite(qty) && qty > 0 ? qty : 0,
+      invoice:        null,
     })
   }
 
@@ -215,6 +218,7 @@ export function buildVehicleFullAccounting(
       delta:          -amt,
       fuelKind:       null,
       litres:         0,
+      invoice:        null,
     })
   }
 
