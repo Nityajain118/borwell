@@ -446,9 +446,14 @@ export const fuelApi = {
 
     if (!error) return { data, error: null }
 
-    // If migration 004 has not been applied yet, inform clearly (or safely fall back only if legacy constraints are met)
+    // If migration 004 has not been applied (or fuel_entries was recreated without 004 columns),
+    // safely fall back to base columns when legacy constraints are met, or inform clearly.
     const msg = error.message || ''
-    if (error.code === 'PGRST202' || msg.includes('Could not find the function')) {
+    const isFuelSchemaDrift =
+      error.code === 'PGRST202' ||
+      error.code === '42703' ||
+      /Could not find the function|client_request_id|is_deleted|does not exist|schema cache/i.test(msg)
+    if (isFuelSchemaDrift) {
       const legacyCompat = qty !== null && qty > 0 && rate !== null && rate > 0 && (mode === 'cash' || mode === 'credit')
       if (legacyCompat) {
         return supabase.from('fuel_entries').insert({
@@ -464,7 +469,7 @@ export const fuelApi = {
           created_by: payload.created_by || null,
         }).select().single()
       }
-      return err('Please run migration 004_smart_fuel_quick_entry.sql in Supabase SQL Editor first to enable optional litres/rate and bank payment modes.')
+      return err('Fuel schema columns are missing in Supabase. Run supabase/COMBINED_ALL_MIGRATIONS.sql once in a new SQL Editor tab.')
     }
 
     return { data: null, error }
@@ -536,7 +541,12 @@ export const fuelApi = {
 
     if (!error) return { data, error: null }
 
-    if (error.code === 'PGRST202' || error.message?.includes('Could not find the function')) {
+    const uMsg = error.message || ''
+    const isUpdateSchemaDrift =
+      error.code === 'PGRST202' ||
+      error.code === '42703' ||
+      /Could not find the function|client_request_id|is_deleted|does not exist|schema cache/i.test(uMsg)
+    if (isUpdateSchemaDrift) {
       const legacyCompat = qty !== null && qty > 0 && rate !== null && rate > 0 && (mode === 'cash' || mode === 'credit')
       if (legacyCompat) {
         return fuelApi.updateEntry(id, {
@@ -551,7 +561,7 @@ export const fuelApi = {
           notes: encodedNotes,
         })
       }
-      return err('Please run migration 004_smart_fuel_quick_entry.sql in Supabase SQL Editor to edit this fuel entry.')
+      return err('Fuel schema columns are missing in Supabase. Run supabase/COMBINED_ALL_MIGRATIONS.sql once in a new SQL Editor tab.')
     }
     return { data: null, error }
   },
@@ -566,8 +576,13 @@ export const fuelApi = {
     }
     const { data, error } = await supabase.rpc('delete_fuel_entry_safe', { p_id: id })
     if (!error) return { data, error: null }
-    if (error.code === 'PGRST202' || error.message?.includes('Could not find the function')) {
-      return err('Please run migration 004_smart_fuel_quick_entry.sql in Supabase SQL Editor to enable safe deletion.')
+    const dMsg = error.message || ''
+    if (
+      error.code === 'PGRST202' ||
+      error.code === '42703' ||
+      /Could not find the function|is_deleted|does not exist|schema cache/i.test(dMsg)
+    ) {
+      return err('Fuel soft-delete columns are missing in Supabase. Run supabase/COMBINED_ALL_MIGRATIONS.sql once in a new SQL Editor tab.')
     }
     return { data: null, error }
   },
