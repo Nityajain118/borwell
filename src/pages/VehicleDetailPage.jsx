@@ -1,8 +1,9 @@
 import React, { useState, useMemo, useCallback } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { vehiclesApi, jobsApi, fuelApi, expensesApi, inventoryApi, vehicleAccountingApi, isIncomeMarkerExpense } from '@/lib/api'
-import { formatCurrency, formatDate, formatDepth } from '@/lib/format'
+import { vehiclesApi, jobsApi, fuelApi, expensesApi, inventoryApi, vehicleAccountingApi, isIncomeMarkerExpense, getCompanyShareAfterCost } from '@/lib/api'
+import { formatCurrency, formatDate, formatDepth, formatFeet } from '@/lib/format'
+import { sumCompletedDrillingFeet } from '@/lib/drilling'
 import LoadingSpinner from '@/components/LoadingSpinner'
 import { JobStatusBadge } from '@/components/StatusBadge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -79,7 +80,9 @@ export default function VehicleDetailPage() {
       prev.jobCount === next.jobCount &&
       prev.totalInv === next.totalInv &&
       prev.totalFuel === next.totalFuel &&
-      prev.totalCoShare === next.totalCoShare
+      prev.totalCoShare === next.totalCoShare &&
+      prev.from === next.from &&
+      prev.to === next.to
         ? prev
         : next
     )
@@ -99,11 +102,19 @@ export default function VehicleDetailPage() {
     const q = Number(f.quantity_litres ?? f.litres ?? 0)
     return s + (Number.isFinite(q) && q > 0 ? q : 0)
   }, 0)
-  const allTimeCompanyShare = allVehicleInvoices.reduce((s, inv) => s + Number(inv.totalCompanyShare || 0), 0)
+  const allTimeCompanyShare = Number(
+    allVehicleInvoices.reduce((s, inv) => s + getCompanyShareAfterCost(inv), 0).toFixed(2)
+  )
+  const allTimeDrillingFeet = jobs.length > 0
+    ? sumCompletedDrillingFeet(jobs, { vehicleId: id })
+    : Number(summary.total_drilling_feet || 0)
 
-  // When Accounting tab is active, reflect its active date filter across all 4 top summary cards
+  // When Accounting tab is active, reflect its active date filter across all top summary cards
   const useAcct = activeTab === 'accounting' && acctSummary !== null
   const topJobs         = useAcct ? acctSummary.jobCount     : (summary.total_jobs || 0)
+  const topDrillingFeet = useAcct && (acctSummary.from || acctSummary.to)
+    ? sumCompletedDrillingFeet(jobs, { vehicleId: id, from: acctSummary.from || null, to: acctSummary.to || null })
+    : allTimeDrillingFeet
   const topIncome       = useAcct ? acctSummary.totalInv     : summary.total_income
   const topFuel         = useAcct ? acctSummary.totalFuel    : totalFuel
   const topCompanyShare = useAcct ? acctSummary.totalCoShare : allTimeCompanyShare
@@ -125,11 +136,12 @@ export default function VehicleDetailPage() {
         </CardContent>
       </Card>
 
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4 tabular-nums">
         <Card><CardContent className="p-4 text-center"><p className="text-xs text-muted-foreground">Total Jobs</p><p className="text-2xl font-bold">{topJobs}</p></CardContent></Card>
+        <Card><CardContent className="p-4 text-center"><p className="text-xs text-muted-foreground">Total Drilling Feet</p><p className="text-xl font-bold text-blue-600 dark:text-blue-400">{formatFeet(topDrillingFeet)}</p></CardContent></Card>
         <Card><CardContent className="p-4 text-center"><p className="text-xs text-muted-foreground">Income</p><p className="text-xl font-bold text-green-600">{formatCurrency(topIncome)}</p></CardContent></Card>
         <Card><CardContent className="p-4 text-center"><p className="text-xs text-muted-foreground">Fuel</p><p className="text-xl font-bold text-orange-600">{formatCurrency(topFuel)}</p></CardContent></Card>
-        <Card><CardContent className="p-4 text-center"><p className="text-xs text-muted-foreground">Company Share (KB)</p><p className="text-xl font-bold text-green-600">{formatCurrency(topCompanyShare)}</p></CardContent></Card>
+        <Card className="col-span-2 sm:col-span-1"><CardContent className="p-4 text-center"><p className="text-xs text-muted-foreground">Co. Share After Cost (KB)</p><p className={`text-xl font-bold ${topCompanyShare >= 0 ? 'text-green-600' : 'text-red-500'}`}>{formatCurrency(topCompanyShare)}</p></CardContent></Card>
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>

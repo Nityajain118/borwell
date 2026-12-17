@@ -4,13 +4,14 @@ import { useReactToPrint } from 'react-to-print'
 import { formatCurrency, formatDate } from '@/lib/format'
 import { exportOverallAccountingCSV, exportVehicleSummaryCSV } from '@/lib/exportUtils'
 import { PrintBrandingHeader, PrintBrandingFooter } from '@/components/PrintBrandingHeader'
+import { InvoiceBreakdown } from '@/components/VehicleAccountingTab'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import { toast } from 'sonner'
 import {
-  ArrowUp, ArrowDown, Fuel, Truck, ChevronRight, AlertCircle, BookOpen, Building2,
+  ArrowUp, ArrowDown, Fuel, Truck, ChevronRight, ChevronDown, AlertCircle, BookOpen, Building2,
   Download, Printer, Plus, Minus
 } from 'lucide-react'
 
@@ -93,6 +94,7 @@ export function DashboardOverallAccounting({
   onSortOrderChange,
 }) {
   const [showDetails, setShowDetails] = useState(false)
+  const [expandedRowId, setExpandedRowId] = useState(null)
   const printRef = useRef(null)
   const handlePrint = useReactToPrint({
     contentRef: printRef,
@@ -158,10 +160,10 @@ export function DashboardOverallAccounting({
               sub={`${totals.jobCount} job${totals.jobCount === 1 ? '' : 's'} · Owner: ${formatCurrency(totals.totalOwnerShare)}`}
             />
             <SummaryMetricCard
-              label="Company Share Earned"
+              label="Co. Share After Cost"
               value={formatCurrency(totals.totalCompanyShare)}
-              valueClass="text-green-600 dark:text-green-400"
-              sub={`Svc ${formatCurrency(totals.totalServiceComm)} + Pipe ${formatCurrency(totals.totalPipeShare)}`}
+              valueClass={totals.totalCompanyShare >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}
+              sub={`Svc ${formatCurrency(totals.totalServiceComm)} + Pipe ${formatCurrency(totals.totalPipeShare)}${totals.totalActualMaterialCost > 0 ? ` − Cost ${formatCurrency(totals.totalActualMaterialCost)}` : ''}`}
             />
             <SummaryMetricCard
               label="Payments Received"
@@ -200,7 +202,7 @@ export function DashboardOverallAccounting({
               sub={
                 hasOpeningBalance
                   ? `B/F ${formatCurrency(openingBalance)} · Period ${formatCurrency(totals.netProfit)}`
-                  : 'Company Share − All Expenses'
+                  : 'Co. Share After Cost − All Expenses'
               }
             />
           </div>
@@ -387,6 +389,7 @@ export function DashboardOverallAccounting({
           <table className="w-full min-w-[1040px] xl:min-w-0 xl:w-full text-xs xl:text-[11px] 2xl:text-xs border-collapse">
             <thead className="bg-muted/50">
               <tr>
+                <th className="text-center px-1.5 xl:px-1 2xl:px-1.5 py-2 font-medium whitespace-nowrap align-bottom w-8">S.No.</th>
                 <th className="text-left px-2 xl:px-1.5 2xl:px-2 py-2 font-medium whitespace-nowrap align-bottom">Date</th>
                 <th className="text-left px-2 xl:px-1.5 2xl:px-2 py-2 font-medium whitespace-nowrap xl:whitespace-normal xl:leading-tight align-bottom">Vehicle</th>
                 <th className="text-left px-2 xl:px-1.5 2xl:px-2 py-2 font-medium whitespace-nowrap xl:whitespace-normal xl:leading-tight align-bottom">Particulars</th>
@@ -395,18 +398,20 @@ export function DashboardOverallAccounting({
                 <th className="text-right px-2 xl:px-1.5 2xl:px-2 py-2 font-medium whitespace-nowrap xl:whitespace-normal xl:leading-tight align-bottom">Job Amount</th>
                 <th className="text-right px-2 xl:px-1.5 2xl:px-2 py-2 font-medium text-green-500 whitespace-nowrap xl:whitespace-normal xl:leading-tight align-bottom">Svc Comm</th>
                 <th className="text-right px-2 xl:px-1.5 2xl:px-2 py-2 font-medium text-blue-400 whitespace-nowrap xl:whitespace-normal xl:leading-tight align-bottom">Pipe Share</th>
-                <th className="text-right px-2 xl:px-1.5 2xl:px-2 py-2 font-medium text-green-600 dark:text-green-400 whitespace-nowrap xl:whitespace-normal xl:leading-tight align-bottom">Co. Share</th>
+                <th className="text-right px-2 xl:px-1.5 2xl:px-2 py-2 font-medium text-green-600 dark:text-green-400 whitespace-nowrap xl:whitespace-normal xl:leading-tight align-bottom">Co. Share After Cost</th>
                 <th className="text-right px-2 xl:px-1.5 2xl:px-2 py-2 font-medium text-orange-400 whitespace-nowrap xl:whitespace-normal xl:leading-tight align-bottom">Owner Share</th>
                 <th className="text-right px-2 xl:px-1.5 2xl:px-2 py-2 font-medium text-red-500 whitespace-nowrap xl:whitespace-normal xl:leading-tight align-bottom">Fuel Expense</th>
                 <th className="text-right px-2 xl:px-1.5 2xl:px-2 py-2 font-medium text-red-500 whitespace-nowrap xl:whitespace-normal xl:leading-tight align-bottom">Labor Expense</th>
                 <th className="text-right px-2 xl:px-1.5 2xl:px-2 py-2 font-medium text-red-500 whitespace-nowrap xl:whitespace-normal xl:leading-tight align-bottom">Other Expense</th>
                 <th className="text-right px-2 xl:px-1.5 2xl:px-2 py-2 font-medium whitespace-nowrap align-bottom">Balance</th>
+                <th className="px-1 py-2 w-6"></th>
               </tr>
             </thead>
             <tbody className="tabular-nums">
               {/* Opening Balance (B/F) at top when Oldest First ↑ */}
               {hasOpeningBalance && sortOrder === 'asc' && (
                 <tr className="border-t bg-muted/30 text-xs xl:text-[11px]">
+                  <td className="px-1.5 xl:px-1 2xl:px-1.5 py-2 text-center text-muted-foreground">—</td>
                   <td className="px-2 xl:px-1.5 2xl:px-2 py-2 text-muted-foreground whitespace-nowrap">{from ? formatDate(from) : '—'}</td>
                   <td className="px-2 xl:px-1.5 2xl:px-2 py-2 font-semibold text-muted-foreground" colSpan={12}>
                     Opening Balance (B/F from prior period)
@@ -414,84 +419,106 @@ export function DashboardOverallAccounting({
                   <td className={`px-2 xl:px-1.5 2xl:px-2 py-2 text-right font-bold whitespace-nowrap ${openingBalance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
                     {formatCurrency(openingBalance)}
                   </td>
+                  <td className="px-1 py-2"></td>
                 </tr>
               )}
 
-              {rows.map(row => (
-                <tr key={row.id} className="border-t hover:bg-muted/30 transition-colors">
-                  <td className="px-2 xl:px-1.5 2xl:px-2 py-2 text-muted-foreground whitespace-nowrap align-top">{formatDate(row.date)}</td>
-                  <td className="px-2 xl:px-1.5 2xl:px-2 py-2 align-top xl:whitespace-normal break-words">
-                    {row.vehicleId ? (
-                      <div>
-                        <div className="font-medium leading-tight">{row.vehicleName}</div>
-                        {row.vehicleReg && (
-                          <div className="text-[10px] xl:text-[10px] text-muted-foreground leading-snug">{row.vehicleReg}</div>
-                        )}
+              {rows.map((row, idx) => {
+                const isJobExpandable = row.sourceType === 'job' && Boolean(row.invoice)
+                const isExpanded = isJobExpandable && expandedRowId === row.id
+                return (
+                <React.Fragment key={row.id}>
+                  <tr
+                    className={`border-t hover:bg-muted/30 transition-colors ${isJobExpandable ? 'cursor-pointer' : ''}`}
+                    onClick={isJobExpandable ? () => setExpandedRowId(isExpanded ? null : row.id) : undefined}
+                  >
+                    <td className="px-1.5 xl:px-1 2xl:px-1.5 py-2 text-center text-muted-foreground align-top whitespace-nowrap">{idx + 1}</td>
+                    <td className="px-2 xl:px-1.5 2xl:px-2 py-2 text-muted-foreground whitespace-nowrap align-top">{formatDate(row.date)}</td>
+                    <td className="px-2 xl:px-1.5 2xl:px-2 py-2 align-top xl:whitespace-normal break-words">
+                      {row.vehicleId ? (
+                        <div>
+                          <div className="font-medium leading-tight">{row.vehicleName}</div>
+                          {row.vehicleReg && (
+                            <div className="text-[10px] xl:text-[10px] text-muted-foreground leading-snug">{row.vehicleReg}</div>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-muted-foreground italic">General</span>
+                      )}
+                    </td>
+                    <td className="px-2 xl:px-1.5 2xl:px-2 py-2 align-top break-words">
+                      <div className={`font-medium leading-tight ${
+                        row.sourceType === 'job'
+                          ? 'text-foreground'
+                          : row.sourceType === 'fuel'
+                            ? 'text-orange-600 dark:text-orange-400'
+                            : row.sourceType === 'labor'
+                              ? 'text-blue-600 dark:text-blue-400'
+                              : 'text-red-600 dark:text-red-400'
+                      }`}>
+                        {row.particulars}
                       </div>
-                    ) : (
-                      <span className="text-muted-foreground italic">General</span>
-                    )}
-                  </td>
-                  <td className="px-2 xl:px-1.5 2xl:px-2 py-2 align-top break-words">
-                    <div className={`font-medium leading-tight ${
-                      row.sourceType === 'job'
-                        ? 'text-foreground'
-                        : row.sourceType === 'fuel'
-                          ? 'text-orange-600 dark:text-orange-400'
-                          : row.sourceType === 'labor'
-                            ? 'text-blue-600 dark:text-blue-400'
-                            : 'text-red-600 dark:text-red-400'
-                    }`}>
-                      {row.particulars}
-                    </div>
-                    {row.particularsSub && (
-                      <div className="text-[10px] text-muted-foreground mt-0.5 leading-snug">{row.particularsSub}</div>
-                    )}
-                  </td>
-                  <td className="px-2 xl:px-1.5 2xl:px-2 py-2 align-top break-words">
-                    <div className="font-medium leading-tight">{row.party}</div>
-                    {row.partySub && <div className="text-[10px] text-muted-foreground leading-snug">{row.partySub}</div>}
-                  </td>
-                  <td className="px-2 xl:px-1.5 2xl:px-2 py-2 align-top whitespace-nowrap">
-                    {row.reference !== '—' ? (
-                      <Badge variant="outline" className="text-[10px] px-1.5 py-0 font-mono whitespace-nowrap">{row.reference}</Badge>
-                    ) : (
-                      <span className="text-muted-foreground">—</span>
-                    )}
-                  </td>
-                  <td className="px-2 xl:px-1.5 2xl:px-2 py-2 text-right font-semibold whitespace-nowrap align-top">
-                    {row.jobAmount != null ? formatCurrency(row.jobAmount) : <span className="text-muted-foreground font-normal">—</span>}
-                  </td>
-                  <td className="px-2 xl:px-1.5 2xl:px-2 py-2 text-right text-green-500 whitespace-nowrap align-top">
-                    {row.svcComm != null ? formatCurrency(row.svcComm) : <span className="text-muted-foreground">—</span>}
-                  </td>
-                  <td className="px-2 xl:px-1.5 2xl:px-2 py-2 text-right text-blue-400 whitespace-nowrap align-top">
-                    {row.pipeShare != null ? formatCurrency(row.pipeShare) : <span className="text-muted-foreground">—</span>}
-                  </td>
-                  <td className="px-2 xl:px-1.5 2xl:px-2 py-2 text-right font-bold text-green-600 dark:text-green-400 whitespace-nowrap align-top">
-                    {row.coShare != null ? formatCurrency(row.coShare) : <span className="text-muted-foreground font-normal">—</span>}
-                  </td>
-                  <td className="px-2 xl:px-1.5 2xl:px-2 py-2 text-right font-bold text-orange-400 whitespace-nowrap align-top">
-                    {row.ownerShare != null ? formatCurrency(row.ownerShare) : <span className="text-muted-foreground font-normal">—</span>}
-                  </td>
-                  <td className="px-2 xl:px-1.5 2xl:px-2 py-2 text-right font-semibold text-red-500 whitespace-nowrap align-top">
-                    {row.fuelExpense != null ? formatCurrency(row.fuelExpense) : <span className="text-muted-foreground font-normal">—</span>}
-                  </td>
-                  <td className="px-2 xl:px-1.5 2xl:px-2 py-2 text-right font-semibold text-red-500 whitespace-nowrap align-top">
-                    {row.laborExpense != null ? formatCurrency(row.laborExpense) : <span className="text-muted-foreground font-normal">—</span>}
-                  </td>
-                  <td className="px-2 xl:px-1.5 2xl:px-2 py-2 text-right font-semibold text-red-500 whitespace-nowrap align-top">
-                    {row.otherExpense != null ? formatCurrency(row.otherExpense) : <span className="text-muted-foreground font-normal">—</span>}
-                  </td>
-                  <td className={`px-2 xl:px-1.5 2xl:px-2 py-2 text-right font-bold whitespace-nowrap align-top ${row.balance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
-                    {formatCurrency(row.balance)}
-                  </td>
-                </tr>
-              ))}
+                      {row.particularsSub && (
+                        <div className="text-[10px] text-muted-foreground mt-0.5 leading-snug">{row.particularsSub}</div>
+                      )}
+                    </td>
+                    <td className="px-2 xl:px-1.5 2xl:px-2 py-2 align-top break-words">
+                      <div className="font-medium leading-tight">{row.party}</div>
+                      {row.partySub && <div className="text-[10px] text-muted-foreground leading-snug">{row.partySub}</div>}
+                    </td>
+                    <td className="px-2 xl:px-1.5 2xl:px-2 py-2 align-top whitespace-nowrap">
+                      {row.reference !== '—' ? (
+                        <Badge variant="outline" className="text-[10px] px-1.5 py-0 font-mono whitespace-nowrap">{row.reference}</Badge>
+                      ) : (
+                        <span className="text-muted-foreground">—</span>
+                      )}
+                    </td>
+                    <td className="px-2 xl:px-1.5 2xl:px-2 py-2 text-right font-semibold whitespace-nowrap align-top">
+                      {row.jobAmount != null ? formatCurrency(row.jobAmount) : <span className="text-muted-foreground font-normal">—</span>}
+                    </td>
+                    <td className="px-2 xl:px-1.5 2xl:px-2 py-2 text-right text-green-500 whitespace-nowrap align-top">
+                      {row.svcComm != null ? formatCurrency(row.svcComm) : <span className="text-muted-foreground">—</span>}
+                    </td>
+                    <td className="px-2 xl:px-1.5 2xl:px-2 py-2 text-right text-blue-400 whitespace-nowrap align-top">
+                      {row.pipeShare != null ? formatCurrency(row.pipeShare) : <span className="text-muted-foreground">—</span>}
+                    </td>
+                    <td className={`px-2 xl:px-1.5 2xl:px-2 py-2 text-right font-bold whitespace-nowrap align-top ${row.coShare != null && row.coShare < 0 ? 'text-red-500' : 'text-green-600 dark:text-green-400'}`}>
+                      {row.coShare != null ? formatCurrency(row.coShare) : <span className="text-muted-foreground font-normal">—</span>}
+                    </td>
+                    <td className="px-2 xl:px-1.5 2xl:px-2 py-2 text-right font-bold text-orange-400 whitespace-nowrap align-top">
+                      {row.ownerShare != null ? formatCurrency(row.ownerShare) : <span className="text-muted-foreground font-normal">—</span>}
+                    </td>
+                    <td className="px-2 xl:px-1.5 2xl:px-2 py-2 text-right font-semibold text-red-500 whitespace-nowrap align-top">
+                      {row.fuelExpense != null ? formatCurrency(row.fuelExpense) : <span className="text-muted-foreground font-normal">—</span>}
+                    </td>
+                    <td className="px-2 xl:px-1.5 2xl:px-2 py-2 text-right font-semibold text-red-500 whitespace-nowrap align-top">
+                      {row.laborExpense != null ? formatCurrency(row.laborExpense) : <span className="text-muted-foreground font-normal">—</span>}
+                    </td>
+                    <td className="px-2 xl:px-1.5 2xl:px-2 py-2 text-right font-semibold text-red-500 whitespace-nowrap align-top">
+                      {row.otherExpense != null ? formatCurrency(row.otherExpense) : <span className="text-muted-foreground font-normal">—</span>}
+                    </td>
+                    <td className={`px-2 xl:px-1.5 2xl:px-2 py-2 text-right font-bold whitespace-nowrap align-top ${row.balance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
+                      {formatCurrency(row.balance)}
+                    </td>
+                    <td className="px-1 py-2 text-center align-top text-muted-foreground">
+                      {isJobExpandable && (isExpanded ? <ChevronDown className="h-3.5 w-3.5 inline" /> : <ChevronRight className="h-3.5 w-3.5 inline" />)}
+                    </td>
+                  </tr>
+                  {isExpanded && (
+                    <tr>
+                      <td colSpan={16} className="p-0">
+                        <InvoiceBreakdown invoice={row.invoice} />
+                      </td>
+                    </tr>
+                  )}
+                </React.Fragment>
+                )
+              })}
 
               {/* Opening Balance (B/F) below oldest row when Newest First ↓ */}
               {hasOpeningBalance && sortOrder === 'desc' && (
                 <tr className="border-t bg-muted/30 text-xs xl:text-[11px]">
+                  <td className="px-1.5 xl:px-1 2xl:px-1.5 py-2 text-center text-muted-foreground">—</td>
                   <td className="px-2 xl:px-1.5 2xl:px-2 py-2 text-muted-foreground whitespace-nowrap">{from ? formatDate(from) : '—'}</td>
                   <td className="px-2 xl:px-1.5 2xl:px-2 py-2 font-semibold text-muted-foreground" colSpan={12}>
                     Opening Balance (B/F from prior period)
@@ -499,16 +526,17 @@ export function DashboardOverallAccounting({
                   <td className={`px-2 xl:px-1.5 2xl:px-2 py-2 text-right font-bold whitespace-nowrap ${openingBalance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
                     {formatCurrency(openingBalance)}
                   </td>
+                  <td className="px-1 py-2"></td>
                 </tr>
               )}
 
               {/* Total Row (ALWAYS pinned at bottom in both sort orders) */}
               <tr className="border-t bg-muted/60 font-bold text-xs xl:text-[11px] 2xl:text-xs">
-                <td colSpan={5} className="px-2 xl:px-1.5 2xl:px-2 py-2.5 text-right">Total</td>
+                <td colSpan={6} className="px-2 xl:px-1.5 2xl:px-2 py-2.5 text-right">Total</td>
                 <td className="px-2 xl:px-1.5 2xl:px-2 py-2.5 text-right whitespace-nowrap">{formatCurrency(totals.totalJobRevenue)}</td>
                 <td className="px-2 xl:px-1.5 2xl:px-2 py-2.5 text-right text-green-500 whitespace-nowrap">{formatCurrency(totals.totalServiceComm)}</td>
                 <td className="px-2 xl:px-1.5 2xl:px-2 py-2.5 text-right text-blue-400 whitespace-nowrap">{formatCurrency(totals.totalPipeShare)}</td>
-                <td className="px-2 xl:px-1.5 2xl:px-2 py-2.5 text-right text-green-600 dark:text-green-400 whitespace-nowrap">{formatCurrency(totals.totalCompanyShare)}</td>
+                <td className={`px-2 xl:px-1.5 2xl:px-2 py-2.5 text-right whitespace-nowrap ${totals.totalCompanyShare >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>{formatCurrency(totals.totalCompanyShare)}</td>
                 <td className="px-2 xl:px-1.5 2xl:px-2 py-2.5 text-right text-orange-400 whitespace-nowrap">{formatCurrency(totals.totalOwnerShare)}</td>
                 <td className="px-2 xl:px-1.5 2xl:px-2 py-2.5 text-right text-red-500 whitespace-nowrap">{formatCurrency(totals.totalFuel)}</td>
                 <td className="px-2 xl:px-1.5 2xl:px-2 py-2.5 text-right text-red-500 whitespace-nowrap">{formatCurrency(totals.totalLaborExpenses)}</td>
@@ -516,6 +544,7 @@ export function DashboardOverallAccounting({
                 <td className={`px-2 xl:px-1.5 2xl:px-2 py-2.5 text-right whitespace-nowrap ${closingBalance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
                   {formatCurrency(closingBalance)}
                 </td>
+                <td className="px-1"></td>
               </tr>
             </tbody>
           </table>
@@ -532,28 +561,30 @@ export function DashboardOverallAccounting({
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px', marginBottom: '14px' }}>
             <div style={{ border: '1px solid #ddd', padding: '6px 8px', borderRadius: '4px' }}><div style={{ color: '#666', fontSize: '10px' }}>Job Revenue</div><strong>{formatCurrency(totals.totalJobRevenue)}</strong></div>
-            <div style={{ border: '1px solid #ddd', padding: '6px 8px', borderRadius: '4px' }}><div style={{ color: '#666', fontSize: '10px' }}>Company Share</div><strong>{formatCurrency(totals.totalCompanyShare)}</strong></div>
+            <div style={{ border: '1px solid #ddd', padding: '6px 8px', borderRadius: '4px' }}><div style={{ color: '#666', fontSize: '10px' }}>Co. Share After Cost</div><strong>{formatCurrency(totals.totalCompanyShare)}</strong></div>
             <div style={{ border: '1px solid #ddd', padding: '6px 8px', borderRadius: '4px' }}><div style={{ color: '#666', fontSize: '10px' }}>Total Expenses</div><strong>{formatCurrency(totals.totalExpenses)}</strong></div>
             <div style={{ border: '1px solid #ddd', padding: '6px 8px', borderRadius: '4px' }}><div style={{ color: '#666', fontSize: '10px' }}>{hasOpeningBalance ? 'Closing Balance' : 'Net Profit'}</div><strong>{formatCurrency(hasOpeningBalance ? closingBalance : totals.netProfit)}</strong></div>
           </div>
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '10px' }}>
             <thead>
               <tr style={{ background: '#f3f4f6' }}>
-                {['Date','Vehicle','Particulars','Customer / Village','Invoice / Ref','Job Amount','Svc Comm','Pipe Share','Co. Share','Owner Share','Fuel Expense','Labor Expense','Other Expense','Balance'].map(h => (
-                  <th key={h} style={{ border: '1px solid #ccc', padding: '4px', textAlign: ['Date','Vehicle','Particulars','Customer / Village','Invoice / Ref'].includes(h) ? 'left' : 'right' }}>{h}</th>
+                {['S.No.','Date','Vehicle','Particulars','Customer / Village','Invoice / Ref','Job Amount','Svc Comm','Pipe Share','Co. Share After Cost','Owner Share','Fuel Expense','Labor Expense','Other Expense','Balance'].map(h => (
+                  <th key={h} style={{ border: '1px solid #ccc', padding: '4px', textAlign: h === 'S.No.' ? 'center' : ['Date','Vehicle','Particulars','Customer / Village','Invoice / Ref'].includes(h) ? 'left' : 'right' }}>{h}</th>
                 ))}
               </tr>
             </thead>
             <tbody>
               {hasOpeningBalance && sortOrder === 'asc' && (
                 <tr style={{ background: '#f9fafb' }}>
+                  <td style={{ border: '1px solid #ddd', padding: '4px', textAlign: 'center' }}>—</td>
                   <td style={{ border: '1px solid #ddd', padding: '4px' }}>{from ? formatDate(from) : '—'}</td>
                   <td colSpan={12} style={{ border: '1px solid #ddd', padding: '4px', fontWeight: 'bold' }}>Opening Balance (B/F from prior period)</td>
                   <td style={{ border: '1px solid #ddd', padding: '4px', textAlign: 'right', fontWeight: 'bold' }}>{formatCurrency(openingBalance)}</td>
                 </tr>
               )}
-              {rows.map(r => (
+              {rows.map((r, idx) => (
                 <tr key={r.id}>
+                  <td style={{ border: '1px solid #ddd', padding: '4px', textAlign: 'center' }}>{idx + 1}</td>
                   <td style={{ border: '1px solid #ddd', padding: '4px', whiteSpace: 'nowrap' }}>{formatDate(r.date)}</td>
                   <td style={{ border: '1px solid #ddd', padding: '4px' }}>{r.vehicleName}</td>
                   <td style={{ border: '1px solid #ddd', padding: '4px' }}>{r.particulars}{r.particularsSub ? ` (${r.particularsSub})` : ''}</td>
@@ -572,13 +603,14 @@ export function DashboardOverallAccounting({
               ))}
               {hasOpeningBalance && sortOrder === 'desc' && (
                 <tr style={{ background: '#f9fafb' }}>
+                  <td style={{ border: '1px solid #ddd', padding: '4px', textAlign: 'center' }}>—</td>
                   <td style={{ border: '1px solid #ddd', padding: '4px' }}>{from ? formatDate(from) : '—'}</td>
                   <td colSpan={12} style={{ border: '1px solid #ddd', padding: '4px', fontWeight: 'bold' }}>Opening Balance (B/F from prior period)</td>
                   <td style={{ border: '1px solid #ddd', padding: '4px', textAlign: 'right', fontWeight: 'bold' }}>{formatCurrency(openingBalance)}</td>
                 </tr>
               )}
               <tr style={{ background: '#eef2ff', fontWeight: 'bold' }}>
-                <td colSpan={5} style={{ border: '1px solid #ccc', padding: '5px', textAlign: 'right' }}>Total</td>
+                <td colSpan={6} style={{ border: '1px solid #ccc', padding: '5px', textAlign: 'right' }}>Total</td>
                 <td style={{ border: '1px solid #ccc', padding: '5px', textAlign: 'right' }}>{formatCurrency(totals.totalJobRevenue)}</td>
                 <td style={{ border: '1px solid #ccc', padding: '5px', textAlign: 'right' }}>{formatCurrency(totals.totalServiceComm)}</td>
                 <td style={{ border: '1px solid #ccc', padding: '5px', textAlign: 'right' }}>{formatCurrency(totals.totalPipeShare)}</td>
@@ -647,7 +679,7 @@ export function DashboardVehicleSummary({ accounting, isLoading, error, periodLa
           label="Combined Job Revenue"
           value={formatCurrency(grandTotal.jobRevenue)}
           valueClass="text-blue-500"
-          sub={`Company Share: ${formatCurrency(grandTotal.companyShare)}`}
+          sub={`Co. Share After Cost: ${formatCurrency(grandTotal.companyShare)}`}
         />
         <SummaryMetricCard
           label="Combined Expenses"
@@ -659,7 +691,7 @@ export function DashboardVehicleSummary({ accounting, isLoading, error, periodLa
           label="Combined Net Profit"
           value={formatCurrency(grandTotal.netProfit)}
           valueClass={grandTotal.netProfit >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}
-          sub="Company Share − Total Expenses"
+          sub="Co. Share After Cost − Total Expenses"
         />
       </div>
 
@@ -706,7 +738,7 @@ export function DashboardVehicleSummary({ accounting, isLoading, error, periodLa
                 <th className="text-left px-3 py-2.5 font-medium whitespace-nowrap">Vehicle</th>
                 <th className="text-right px-3 py-2.5 font-medium whitespace-nowrap">Total Jobs</th>
                 <th className="text-right px-3 py-2.5 font-medium whitespace-nowrap">Job Revenue</th>
-                <th className="text-right px-3 py-2.5 font-medium text-green-600 dark:text-green-400 whitespace-nowrap">Company Share</th>
+                <th className="text-right px-3 py-2.5 font-medium text-green-600 dark:text-green-400 whitespace-nowrap">Co. Share After Cost</th>
                 <th className="text-right px-3 py-2.5 font-medium text-orange-600 dark:text-orange-400 whitespace-nowrap">Fuel Expense</th>
                 <th className="text-right px-3 py-2.5 font-medium text-red-500 whitespace-nowrap">Labor Expense</th>
                 <th className="text-right px-3 py-2.5 font-medium text-red-500 whitespace-nowrap">Other Expense</th>
@@ -750,7 +782,7 @@ export function DashboardVehicleSummary({ accounting, isLoading, error, periodLa
                   </td>
                   <td className="px-3 py-3 text-right font-semibold whitespace-nowrap">{v.totalJobs}</td>
                   <td className="px-3 py-3 text-right font-semibold whitespace-nowrap">{formatCurrency(v.jobRevenue)}</td>
-                  <td className="px-3 py-3 text-right font-bold text-green-600 dark:text-green-400 whitespace-nowrap">{formatCurrency(v.companyShare)}</td>
+                  <td className={`px-3 py-3 text-right font-bold whitespace-nowrap ${v.companyShare >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>{formatCurrency(v.companyShare)}</td>
                   <td className="px-3 py-3 text-right font-semibold text-orange-600 dark:text-orange-400 whitespace-nowrap">
                     <div>{formatCurrency(v.fuelExpense)}</div>
                     {v.fuelLitres > 0 && (
@@ -800,7 +832,7 @@ export function DashboardVehicleSummary({ accounting, isLoading, error, periodLa
                 <td className="px-3 py-3">Grand Total</td>
                 <td className="px-3 py-3 text-right whitespace-nowrap">{grandTotal.totalJobs}</td>
                 <td className="px-3 py-3 text-right whitespace-nowrap">{formatCurrency(grandTotal.jobRevenue)}</td>
-                <td className="px-3 py-3 text-right text-green-600 dark:text-green-400 whitespace-nowrap">{formatCurrency(grandTotal.companyShare)}</td>
+                <td className={`px-3 py-3 text-right whitespace-nowrap ${grandTotal.companyShare >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>{formatCurrency(grandTotal.companyShare)}</td>
                 <td className="px-3 py-3 text-right text-orange-600 dark:text-orange-400 whitespace-nowrap">{formatCurrency(grandTotal.fuelExpense)}</td>
                 <td className="px-3 py-3 text-right text-red-500 whitespace-nowrap">{formatCurrency(grandTotal.laborExpense)}</td>
                 <td className="px-3 py-3 text-right text-red-500 whitespace-nowrap">{formatCurrency(grandTotal.otherExpense)}</td>
@@ -824,7 +856,7 @@ export function DashboardVehicleSummary({ accounting, isLoading, error, periodLa
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '11px' }}>
             <thead>
               <tr style={{ background: '#f3f4f6' }}>
-                {['Vehicle','Jobs','Job Revenue','Company Share','Fuel Expense','Labor Expense','Other Expense','Net Profit'].map(h => (
+                {['Vehicle','Jobs','Job Revenue','Co. Share After Cost','Fuel Expense','Labor Expense','Other Expense','Net Profit'].map(h => (
                   <th key={h} style={{ border: '1px solid #ccc', padding: '6px', textAlign: h === 'Vehicle' ? 'left' : 'right' }}>{h}</th>
                 ))}
               </tr>

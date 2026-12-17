@@ -2,21 +2,22 @@
 //  VEHICLE FULL ACCOUNTING — TRADITIONAL LEDGER ENGINE
 //  Combines a single vehicle's:
 //    1. Job Accounting invoices  -> Separate columns: Job Amount, Svc Comm, Pipe Share,
-//                                   Co. Share (eligible KB income), Owner Share (pass-through)
+//                                   Co. Share After Cost (eligible net KB income after material cost),
+//                                   Owner Share (pass-through)
 //    2. Vehicle Fuel entries     -> Fuel Expense column (Diesel / Petrol / Fuel + litres + rate + pump)
 //    3. Other Vehicle Expenses   -> Other Expense column (excluding income-marker rows)
 //
 //  Accounting Rules:
-//    - Eligible income added to Running Balance = Co. Share (NOT total job revenue / owner share)
+//    - Eligible income added to Running Balance = Co. Share After Cost (material cost deducted once)
 //    - Expenses deducted from Running Balance   = Fuel Expense + Other Expense
 //    - Running Balance is ALWAYS calculated chronologically (oldest -> newest) across
 //      the full history first, so date-filtered views have an exact Opening Balance (B/F)
 //      and exact historical per-row balances regardless of ascending/descending display order.
-//    - Period Net Profit = Period Co. Share - Period Fuel Expense - Period Other Expense
+//    - Period Net Profit = Period Co. Share After Cost - Period Fuel Expense - Period Other Expense
 //    - Closing Balance   = Opening Balance + Period Net Profit
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { isIncomeMarkerExpense, isDeletedExpense } from './api'
+import { isIncomeMarkerExpense, isDeletedExpense, getCompanyShareAfterCost } from './api'
 import { extractJobDepthRate } from './drilling'
 
 /**
@@ -93,11 +94,14 @@ export function buildVehicleFullAccounting(
     if (seenIds.has(key)) continue
     seenIds.add(key)
 
-    const jobAmount   = Number(inv.final_amount       || 0)
-    const svcComm     = Number(inv.serviceCommission  || 0)
-    const pipeShare   = Number(inv.pipeShare          || 0)
-    const coShare     = Number(inv.totalCompanyShare  || 0)
-    const ownerShare  = Number(inv.vehicleOwnerShare  || 0)
+    const jobAmount          = Number(inv.final_amount       || 0)
+    const svcComm            = Number(inv.serviceCommission  || 0)
+    const pipeShare          = Number(inv.pipeShare          || 0)
+    const grossCoShare       = Number(inv.grossCompanyShare  ?? inv.totalCompanyShare ?? 0)
+    const actualMaterialCost = Number(inv.actualMaterialCost || 0)
+    const materialProfit     = Number(inv.materialProfit     || 0)
+    const coShare            = getCompanyShareAfterCost(inv)
+    const ownerShare         = Number(inv.vehicleOwnerShare  || 0)
 
     rawRows.push({
       id:             key,
@@ -117,10 +121,14 @@ export function buildVehicleFullAccounting(
       svcComm,
       pipeShare,
       coShare,
+      grossCoShare,
+      actualMaterialCost,
+      materialProfit,
+      hasCustomMaterialCosts: Boolean(inv.hasCustomMaterialCosts),
       ownerShare,
       fuelExpense:    null,
       otherExpense:   null,
-      // Balance impact
+      // Balance impact (net company share after deducting actual material cost once)
       delta:          coShare,
       // Fuel meta
       fuelKind:       null,
@@ -257,23 +265,33 @@ export function buildVehicleFullAccounting(
   })
 
   // Period totals (strictly from rows inside [from, to])
-  let totalJobRevenue    = 0
-  let totalServiceComm   = 0
-  let totalPipeShare     = 0
-  let totalCompanyShare  = 0
-  let totalOwnerShare    = 0
-  let totalFuel          = 0
-  let totalOtherExpenses = 0
-  let fuelEntryCount     = 0
-  let dieselLitres       = 0
-  let petrolLitres       = 0
-  let unspecifiedLitres  = 0
+  let totalJobRevenue         = 0
+  let totalServiceComm        = 0
+  let totalPipeShare          = 0
+  let totalCompanyShare       = 0
+  let totalGrossCompanyShare  = 0
+  let totalActualMaterialCost = 0
+  let totalMaterialProfit     = 0
+  let hasCustomMaterialCosts  = false
+  let totalOwnerShare         = 0
+  let totalFuel               = 0
+  let totalOtherExpenses      = 0
+  let fuelEntryCount          = 0
+  let dieselLitres            = 0
+  let petrolLitres            = 0
+  let unspecifiedLitres       = 0
 
   for (const r of periodChronological) {
     if (r.jobAmount    != null) totalJobRevenue    += r.jobAmount
     if (r.svcComm      != null) totalServiceComm   += r.svcComm
     if (r.pipeShare    != null) totalPipeShare     += r.pipeShare
     if (r.coShare      != null) totalCompanyShare  += r.coShare
+    if (r.grossCoShare != null) totalGrossCompanyShare += r.grossCoShare
+    if (r.hasCustomMaterialCosts) {
+      hasCustomMaterialCosts = true
+      totalActualMaterialCost += Number(r.actualMaterialCost || 0)
+      totalMaterialProfit     += Number(r.materialProfit || 0)
+    }
     if (r.ownerShare   != null) totalOwnerShare    += r.ownerShare
     if (r.fuelExpense  != null) {
       totalFuel += r.fuelExpense
@@ -301,20 +319,25 @@ export function buildVehicleFullAccounting(
     hasOpeningBalance,
     closingBalance,
     totals: {
-      totalJobRevenue:    Number(totalJobRevenue.toFixed(2)),
-      totalServiceComm:   Number(totalServiceComm.toFixed(2)),
-      totalPipeShare:     Number(totalPipeShare.toFixed(2)),
-      totalCompanyShare:  Number(totalCompanyShare.toFixed(2)),
-      totalOwnerShare:    Number(totalOwnerShare.toFixed(2)),
-      totalFuel:          Number(totalFuel.toFixed(2)),
-      totalOtherExpenses: Number(totalOtherExpenses.toFixed(2)),
+      totalJobRevenue:         Number(totalJobRevenue.toFixed(2)),
+      totalServiceComm:        Number(totalServiceComm.toFixed(2)),
+      totalPipeShare:          Number(totalPipeShare.toFixed(2)),
+      totalCompanyShare:       Number(totalCompanyShare.toFixed(2)),
+      totalCompanyShareAfterCost: Number(totalCompanyShare.toFixed(2)),
+      totalGrossCompanyShare:  Number(totalGrossCompanyShare.toFixed(2)),
+      totalActualMaterialCost: Number(totalActualMaterialCost.toFixed(2)),
+      totalMaterialProfit:     Number(totalMaterialProfit.toFixed(2)),
+      hasCustomMaterialCosts,
+      totalOwnerShare:         Number(totalOwnerShare.toFixed(2)),
+      totalFuel:               Number(totalFuel.toFixed(2)),
+      totalOtherExpenses:      Number(totalOtherExpenses.toFixed(2)),
       totalExpenses,
-      netProfit:          periodNetProfit,
+      netProfit:               periodNetProfit,
       closingBalance,
       fuelEntryCount,
-      dieselLitres:       Number(dieselLitres.toFixed(2)),
-      petrolLitres:       Number(petrolLitres.toFixed(2)),
-      unspecifiedLitres:  Number(unspecifiedLitres.toFixed(2)),
+      dieselLitres:            Number(dieselLitres.toFixed(2)),
+      petrolLitres:            Number(petrolLitres.toFixed(2)),
+      unspecifiedLitres:       Number(unspecifiedLitres.toFixed(2)),
       totalLitres,
     },
   }

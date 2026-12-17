@@ -1,8 +1,13 @@
 import React, { useState, useMemo, useEffect } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { vehicleAccountingApi, isIncomeMarkerExpense } from '@/lib/api'
+import { vehicleAccountingApi, isIncomeMarkerExpense, getCompanyShareAfterCost } from '@/lib/api'
 import { buildVehicleFullAccounting } from '@/lib/vehicleFullAccounting'
-import { extractJobDepthRate, formatDepthRateDisplay, calcMaterialItemCostProfit } from '@/lib/drilling'
+import {
+  extractJobDepthRate,
+  formatDepthRateDisplay,
+  calcMaterialItemCostProfit,
+  resolveInvoiceLineItemsWithCostFallback,
+} from '@/lib/drilling'
 import {
   downloadJobAccountingCSV,
   downloadJobAccountingExcel,
@@ -71,11 +76,12 @@ function SCard({ label, value, color, big }) {
   )
 }
 
-// ── Item-wise Breakdown ───────────────────────────────────────────────────────
-function InvoiceBreakdown({ invoice }) {
-  let lineItems = []
-  try { lineItems = invoice.line_items ? JSON.parse(invoice.line_items) : [] } catch {}
+// ── Item-wise Breakdown (Shared across Job Accounting, Full Accounting & Dashboard) ──
+export function InvoiceBreakdown({ invoice }) {
+  const lineItems = resolveInvoiceLineItemsWithCostFallback(invoice)
   const extraCharges = invoice.invoice_charges || []
+  const coShareAfterCost = getCompanyShareAfterCost(invoice)
+  const grossCoShare = Number(invoice.grossCompanyShare ?? invoice.totalCompanyShare ?? 0)
   const entityLabel = [invoice?.customers?.name, invoice?.customers?.village]
     .map(v => String(v || '').trim())
     .filter(Boolean)
@@ -106,6 +112,8 @@ function InvoiceBreakdown({ invoice }) {
         {lineItems.map((it, i) => {
           const type = classifyItem(it.name)
           const matCalc = calcMaterialItemCostProfit(it)
+          const unitSuffix = it.unit ? `/${it.unit}` : ''
+          const isLoss = matCalc.hasCustomCost && Number(matCalc.marginPerUnit) < 0
           return (
             <div key={i} className="py-1 border-b border-border/30 last:border-b-0">
               <div className="flex justify-between text-xs">
@@ -114,7 +122,7 @@ function InvoiceBreakdown({ invoice }) {
                   <span className="truncate font-medium">{it.name}</span>
                   {it.qty && (
                     <span className="text-muted-foreground shrink-0">
-                      {it.qty}{it.unit ? ` ${it.unit}` : ''}{it.rate ? ` × ₹${Number(it.rate).toFixed(Number(it.rate) % 1 === 0 ? 0 : 2)}` : ''}
+                      {it.qty}{it.unit ? ` ${it.unit}` : ''}{it.rate ? ` × ${formatCurrency(it.rate)}${unitSuffix}` : ''}
                     </span>
                   )}
                 </div>
@@ -124,13 +132,30 @@ function InvoiceBreakdown({ invoice }) {
                 </div>
               </div>
               {matCalc.hasCustomCost && (
-                <div className="pl-3.5 mt-0.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
-                  <span>
-                    My Cost Rate: <strong className="text-amber-600 dark:text-amber-400">₹{matCalc.costRate}{it.unit ? `/${it.unit}` : ''}</strong>
-                    {' · '}Actual Cost: <strong className="text-amber-600 dark:text-amber-400">{formatCurrency(matCalc.actualCost)}</strong>
-                  </span>
-                  <span className={matCalc.profit >= 0 ? 'text-green-600 dark:text-green-400 font-semibold' : 'text-red-500 font-semibold'}>
-                    Material Profit: {formatCurrency(matCalc.profit)} ({matCalc.marginPct}%)
+                <div className="pl-3.5 mt-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-muted-foreground tabular-nums">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                    <span>
+                      Customer Rate: <strong className="text-foreground">{formatCurrency(matCalc.sellingRate)}{unitSuffix}</strong>
+                    </span>
+                    <span>·</span>
+                    <span>
+                      My Cost Rate: <strong className="text-amber-600 dark:text-amber-400">{formatCurrency(matCalc.costRate)}{unitSuffix}</strong>
+                    </span>
+                    <span>·</span>
+                    <span>
+                      Actual Cost: <strong className="text-amber-600 dark:text-amber-400">{formatCurrency(matCalc.actualCost)}</strong>
+                    </span>
+                    <span>·</span>
+                    <span>
+                      My Margin:{' '}
+                      <strong className={isLoss ? 'text-red-500' : 'text-green-600 dark:text-green-400'}>
+                        {formatCurrency(matCalc.marginPerUnit)}{unitSuffix}{isLoss ? ' (Loss)' : ''}
+                      </strong>
+                    </span>
+                  </div>
+                  <span className={Number(matCalc.totalMargin) >= 0 ? 'text-green-600 dark:text-green-400 font-semibold' : 'text-red-500 font-semibold'}>
+                    Total Margin: {formatCurrency(matCalc.totalMargin)}
+                    {matCalc.marginPct !== null ? ` (${matCalc.marginPct}%)` : ''}
                   </span>
                 </div>
               )}
@@ -171,21 +196,30 @@ function InvoiceBreakdown({ invoice }) {
             <p className="font-semibold text-amber-600 dark:text-amber-400">{formatCurrency(invoice.actualMaterialCost)}</p>
           </div>
           <div>
-            <p className="text-muted-foreground">Material Profit</p>
+            <p className="text-muted-foreground">Total Material Margin</p>
             <p className={`font-semibold ${Number(invoice.materialProfit) >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
               {formatCurrency(invoice.materialProfit)}{invoice.materialMarginPct !== null ? ` (${invoice.materialMarginPct}%)` : ''}
             </p>
           </div>
           <div>
             <p className="text-muted-foreground">Co. Share After Cost</p>
-            <p className={`font-semibold ${Number(invoice.netCompanyProfitAfterCost) >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
-              {formatCurrency(invoice.netCompanyProfitAfterCost)}
+            <p className={`font-semibold ${coShareAfterCost >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
+              {formatCurrency(coShareAfterCost)}
             </p>
           </div>
         </div>
       )}
-      <div className="flex justify-between text-xs font-bold border-t pt-2">
-        <span className="text-green-600">Company Share: {formatCurrency(invoice.totalCompanyShare)}</span>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold border-t pt-2 tabular-nums">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          <span className={coShareAfterCost >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}>
+            Co. Share After Cost: {formatCurrency(coShareAfterCost)}
+          </span>
+          {invoice.hasCustomMaterialCosts && Number(invoice.actualMaterialCost || 0) > 0 && (
+            <span className="font-normal text-[11px] text-muted-foreground">
+              (Gross {formatCurrency(grossCoShare)} − Cost {formatCurrency(invoice.actualMaterialCost)})
+            </span>
+          )}
+        </div>
         <span className="text-orange-500">Owner Share: {formatCurrency(invoice.vehicleOwnerShare)}</span>
       </div>
     </div>
@@ -253,6 +287,7 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
   const [customFrom, setCustomFrom] = useState(startOfMonth())
   const [customTo,   setCustomTo]   = useState(todayISO())
   const [expanded,   setExpanded]   = useState(null)
+  const [expandedFull, setExpandedFull] = useState(null)
   const [showPayment, setShowPayment] = useState(false)
   const [showDetails, setShowDetails] = useState(false)
   const [fullSortOrder, setFullSortOrder] = useState('asc') // Traditional accounting default: Oldest First ↑
@@ -294,18 +329,20 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
   const filtFuel = useMemo(() => fuelEntries.filter(f => (!from || f.entry_date >= from) && (!to || f.entry_date <= to)), [fuelEntries, from, to])
   const filtExp  = useMemo(() => expenses.filter(e   => !isIncomeMarkerExpense(e.description) && (!from || e.expense_date >= from) && (!to || e.expense_date <= to)), [expenses, from, to])
 
-  // Aggregate summary
+  // Aggregate summary (uses canonical Co. Share After Cost; material costs deducted once)
   const summary = useMemo(() => {
-    let totalInv=0, totalSvcAmt=0, totalSvcComm=0, totalPipeAmt=0, totalPipeShare=0, totalCoShare=0, totalOwner=0
+    let totalInv=0, totalSvcAmt=0, totalSvcComm=0, totalPipeAmt=0, totalPipeShare=0
+    let totalCoShare=0, totalGrossCoShare=0, totalOwner=0
     let totalMatSelling=0, totalMatCost=0, totalMatProfit=0, hasCustomMaterialCosts=false
     for (const inv of invoices) {
-      totalInv       += Number(inv.final_amount       || 0)
-      totalSvcAmt    += Number(inv.serviceAmt         || 0)
-      totalSvcComm   += Number(inv.serviceCommission  || 0)
-      totalPipeAmt   += Number(inv.pipeAmt            || 0)
-      totalPipeShare += Number(inv.pipeShare          || 0)
-      totalCoShare   += Number(inv.totalCompanyShare  || 0)
-      totalOwner     += Number(inv.vehicleOwnerShare  || 0)
+      totalInv          += Number(inv.final_amount       || 0)
+      totalSvcAmt       += Number(inv.serviceAmt         || 0)
+      totalSvcComm      += Number(inv.serviceCommission  || 0)
+      totalPipeAmt      += Number(inv.pipeAmt            || 0)
+      totalPipeShare    += Number(inv.pipeShare          || 0)
+      totalGrossCoShare += Number(inv.grossCompanyShare  ?? inv.totalCompanyShare ?? 0)
+      totalCoShare      += getCompanyShareAfterCost(inv)
+      totalOwner        += Number(inv.vehicleOwnerShare  || 0)
       if (inv.hasCustomMaterialCosts) {
         hasCustomMaterialCosts = true
         totalMatSelling += Number(inv.materialSellingAmt || 0)
@@ -313,10 +350,12 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
         totalMatProfit  += Number(inv.materialProfit     || 0)
       }
     }
+    totalCoShare       = Number(totalCoShare.toFixed(2))
+    totalGrossCoShare  = Number(totalGrossCoShare.toFixed(2))
     const totalFuel    = filtFuel.reduce((s,f) => s+Number(f.total_amount||0),0)
     const totalOthExp  = filtExp.reduce((s,e) => s+Number(e.amount||0),0)
     const totalVehExp  = totalFuel + totalOthExp
-    const netProfit    = totalCoShare - totalVehExp
+    const netProfit    = Number((totalCoShare - totalVehExp).toFixed(2))
     const ownerPaid    = ownerPayments.reduce((s,p) => s+Number(p.amount||0),0)
     const remaining    = Math.max(0, totalOwner - ownerPaid)
     const matMarginPct = hasCustomMaterialCosts && totalMatSelling > 0
@@ -324,7 +363,7 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
       : null
     return {
       jobCount: invoices.length, totalInv, totalSvcAmt, totalSvcComm, totalPipeAmt, totalPipeShare,
-      totalCoShare, totalOwner, totalFuel, totalOthExp, totalVehExp, netProfit, ownerPaid, remaining,
+      totalCoShare, totalGrossCoShare, totalOwner, totalFuel, totalOthExp, totalVehExp, netProfit, ownerPaid, remaining,
       hasCustomMaterialCosts,
       totalMatSelling: Number(totalMatSelling.toFixed(2)),
       totalMatCost:    Number(totalMatCost.toFixed(2)),
@@ -343,15 +382,17 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
     })
   }, [allTimeInvoices, invoices, fuelEntries, expenses, from, to, fullSortOrder])
 
-  // Sync active filtered accounting summary with the 4 top summary cards
+  // Sync active filtered accounting summary with the top summary cards
   useEffect(() => {
     onSummaryChange?.({
       jobCount: summary.jobCount,
       totalInv: summary.totalInv,
       totalFuel: summary.totalFuel,
       totalCoShare: summary.totalCoShare,
+      from,
+      to,
     })
-  }, [summary.jobCount, summary.totalInv, summary.totalFuel, summary.totalCoShare, onSummaryChange])
+  }, [summary.jobCount, summary.totalInv, summary.totalFuel, summary.totalCoShare, from, to, onSummaryChange])
 
   return (
     <div className="space-y-4 pb-16">
@@ -383,7 +424,7 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
               <SCard label="Invoice Revenue"         value={formatCurrency(summary.totalInv)}       color="blue" />
               <SCard label="Service Commission (10%)" value={formatCurrency(summary.totalSvcComm)} color="green" />
               <SCard label="Pipe Share (100%)"       value={formatCurrency(summary.totalPipeShare)} color="green" />
-              <SCard label="Total Company Share"     value={formatCurrency(summary.totalCoShare)}   color="green" big />
+              <SCard label="Co. Share After Cost"    value={formatCurrency(summary.totalCoShare)}   color={summary.totalCoShare>=0?'green':'red'} big />
               <SCard label="Vehicle Owner Share"     value={formatCurrency(summary.totalOwner)}     color="orange" big />
               <SCard label="Total Vehicle Expenses"  value={formatCurrency(summary.totalVehExp)}    color="red" />
               <SCard label="Net Vehicle Profit"      value={formatCurrency(summary.netProfit)}      color={summary.netProfit>=0?'green':'red'} big />
@@ -451,13 +492,13 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
               <span className="font-semibold text-foreground">Job Accounting</span>
               <span>Jobs: <strong className="text-foreground">{summary.jobCount}</strong></span>
               <span>Total: <strong className="text-foreground">{formatCurrency(summary.totalInv)}</strong></span>
-              <span>Co. Share: <strong className="text-green-600 dark:text-green-400">{formatCurrency(summary.totalCoShare)}</strong></span>
+              <span>Co. Share After Cost: <strong className={summary.totalCoShare >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}>{formatCurrency(summary.totalCoShare)}</strong></span>
               <span>Owner Share: <strong className="text-orange-400">{formatCurrency(summary.totalOwner)}</strong></span>
               {summary.hasCustomMaterialCosts && (
                 <>
                   <span>Mat. Cost: <strong className="text-amber-600 dark:text-amber-400">{formatCurrency(summary.totalMatCost)}</strong></span>
                   <span>
-                    Mat. Profit: <strong className={summary.totalMatProfit >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}>
+                    Mat. Margin: <strong className={summary.totalMatProfit >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}>
                       {formatCurrency(summary.totalMatProfit)}{summary.matMarginPct !== null ? ` (${summary.matMarginPct}%)` : ''}
                     </strong>
                   </span>
@@ -497,7 +538,7 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                 summaryLines: [
                   `Total Jobs: ${summary.jobCount}`,
                   `Total Job Amount: ${formatCurrency(summary.totalInv)}`,
-                  `Company Share: ${formatCurrency(summary.totalCoShare)}`,
+                  `Co. Share After Cost: ${formatCurrency(summary.totalCoShare)}`,
                   `Owner Share: ${formatCurrency(summary.totalOwner)}`,
                 ],
               }}
@@ -524,13 +565,15 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                       <th className="text-right px-1.5 xl:px-2 py-2.5 font-medium whitespace-nowrap">Total</th>
                       <th className="text-right px-1.5 xl:px-2 py-2.5 font-medium text-green-500 whitespace-nowrap">Svc Comm</th>
                       <th className="text-right px-1.5 xl:px-2 py-2.5 font-medium text-blue-400 whitespace-nowrap">Pipe Share</th>
-                      <th className="text-right px-1.5 xl:px-2 py-2.5 font-medium text-green-600 dark:text-green-400 whitespace-nowrap">Co. Share</th>
+                      <th className="text-right px-1.5 xl:px-2 py-2.5 font-medium text-green-600 dark:text-green-400 whitespace-nowrap">Co. Share After Cost</th>
                       <th className="text-right px-1.5 xl:px-2 py-2.5 font-medium text-orange-400 whitespace-nowrap">Owner Share</th>
                       <th className="px-1 py-2.5 w-6"></th>
                     </tr>
                   </thead>
                   <tbody className="tabular-nums">
-                    {invoices.map((inv, idx) => (
+                    {invoices.map((inv, idx) => {
+                      const invCoShareAfterCost = getCompanyShareAfterCost(inv)
+                      return (
                       <React.Fragment key={inv.id}>
                         <tr className="border-t hover:bg-muted/30 cursor-pointer transition-colors"
                             onClick={()=>setExpanded(expanded===inv.id?null:inv.id)}>
@@ -543,7 +586,7 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                           <td className="px-1.5 xl:px-2 py-2 text-right font-semibold whitespace-nowrap">{formatCurrency(inv.final_amount)}</td>
                           <td className="px-1.5 xl:px-2 py-2 text-right text-green-500 whitespace-nowrap">{formatCurrency(inv.serviceCommission)}</td>
                           <td className="px-1.5 xl:px-2 py-2 text-right text-blue-400 whitespace-nowrap">{formatCurrency(inv.pipeShare)}</td>
-                          <td className="px-1.5 xl:px-2 py-2 text-right font-bold text-green-600 dark:text-green-400 whitespace-nowrap">{formatCurrency(inv.totalCompanyShare)}</td>
+                          <td className={`px-1.5 xl:px-2 py-2 text-right font-bold whitespace-nowrap ${invCoShareAfterCost >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>{formatCurrency(invCoShareAfterCost)}</td>
                           <td className="px-1.5 xl:px-2 py-2 text-right font-bold text-orange-400 whitespace-nowrap">{formatCurrency(inv.vehicleOwnerShare)}</td>
                           <td className="px-1 py-2 text-center">{expanded===inv.id?<ChevronDown className="h-3.5 w-3.5 inline"/>:<ChevronRight className="h-3.5 w-3.5 inline"/>}</td>
                         </tr>
@@ -551,13 +594,14 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                           <tr><td colSpan={12} className="p-0"><InvoiceBreakdown invoice={inv}/></td></tr>
                         )}
                       </React.Fragment>
-                    ))}
+                      )
+                    })}
                     <tr className="border-t bg-muted/60 font-bold text-xs xl:text-[13px]">
                       <td colSpan={6} className="px-2 py-2.5 text-right">Total</td>
                       <td className="px-1.5 xl:px-2 py-2.5 text-right whitespace-nowrap">{formatCurrency(summary.totalInv)}</td>
                       <td className="px-1.5 xl:px-2 py-2.5 text-right text-green-500 whitespace-nowrap">{formatCurrency(summary.totalSvcComm)}</td>
                       <td className="px-1.5 xl:px-2 py-2.5 text-right text-blue-400 whitespace-nowrap">{formatCurrency(summary.totalPipeShare)}</td>
-                      <td className="px-1.5 xl:px-2 py-2.5 text-right text-green-600 dark:text-green-400 whitespace-nowrap">{formatCurrency(summary.totalCoShare)}</td>
+                      <td className={`px-1.5 xl:px-2 py-2.5 text-right whitespace-nowrap ${summary.totalCoShare >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>{formatCurrency(summary.totalCoShare)}</td>
                       <td className="px-1.5 xl:px-2 py-2.5 text-right text-orange-400 whitespace-nowrap">{formatCurrency(summary.totalOwner)}</td>
                       <td className="px-1"></td>
                     </tr>
@@ -587,9 +631,15 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                           </div>
                           <p className="font-bold shrink-0">{formatCurrency(inv.final_amount)}</p>
                         </div>
-                        <div className="grid grid-cols-3 gap-2 text-xs pt-1 border-t">
+                        <div className="grid grid-cols-2 gap-2 text-xs pt-1 border-t tabular-nums">
                           <div><p className="text-muted-foreground">Svc Comm</p><p className="font-semibold text-green-500">{formatCurrency(inv.serviceCommission)}</p></div>
                           <div><p className="text-muted-foreground">Pipe Share</p><p className="font-semibold text-blue-400">{formatCurrency(inv.pipeShare)}</p></div>
+                          <div>
+                            <p className="text-muted-foreground">Co. Share After Cost</p>
+                            <p className={`font-semibold ${getCompanyShareAfterCost(inv) >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
+                              {formatCurrency(getCompanyShareAfterCost(inv))}
+                            </p>
+                          </div>
                           <div><p className="text-muted-foreground">Owner Share</p><p className="font-semibold text-orange-400">{formatCurrency(inv.vehicleOwnerShare)}</p></div>
                         </div>
                         {expanded===inv.id && <InvoiceBreakdown invoice={inv}/>}
@@ -617,10 +667,11 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
             </Card>
             <Card>
               <CardContent className="p-3">
-                <p className="text-xs text-muted-foreground leading-tight mb-1">Company Share Earned</p>
-                <p className="text-base font-bold text-green-600 dark:text-green-400">{formatCurrency(fullAccounting.totals.totalCompanyShare)}</p>
+                <p className="text-xs text-muted-foreground leading-tight mb-1">Co. Share After Cost</p>
+                <p className={`text-base font-bold ${fullAccounting.totals.totalCompanyShare >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>{formatCurrency(fullAccounting.totals.totalCompanyShare)}</p>
                 <p className="text-[11px] text-muted-foreground mt-0.5">
                   Svc {formatCurrency(fullAccounting.totals.totalServiceComm)} + Pipe {formatCurrency(fullAccounting.totals.totalPipeShare)}
+                  {fullAccounting.totals.totalActualMaterialCost > 0 ? ` − Cost ${formatCurrency(fullAccounting.totals.totalActualMaterialCost)}` : ''}
                 </p>
               </CardContent>
             </Card>
@@ -654,7 +705,7 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                 <p className="text-[11px] text-muted-foreground mt-0.5">
                   {fullAccounting.hasOpeningBalance
                     ? `B/F ${formatCurrency(fullAccounting.openingBalance)} · Period ${formatCurrency(fullAccounting.totals.netProfit)}`
-                    : 'Company Share − Expenses'}
+                    : 'Co. Share After Cost − Expenses'}
                 </p>
               </CardContent>
             </Card>
@@ -739,7 +790,7 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                   periodLabel,
                   summaryLines: [
                     `Total Job Revenue: ${formatCurrency(fullAccounting.totals.totalJobRevenue)}`,
-                    `Company Share Earned: ${formatCurrency(fullAccounting.totals.totalCompanyShare)}`,
+                    `Co. Share After Cost: ${formatCurrency(fullAccounting.totals.totalCompanyShare)}`,
                     `Total Fuel Expense: ${formatCurrency(fullAccounting.totals.totalFuel)} (${fullAccounting.totals.totalLitres} L)`,
                     `Other Expenses: ${formatCurrency(fullAccounting.totals.totalOtherExpenses)}`,
                     `${fullAccounting.hasOpeningBalance ? 'Closing Balance' : 'Net Profit'}: ${formatCurrency(fullAccounting.closingBalance)}`,
@@ -767,11 +818,12 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                     <th className="text-right px-1 xl:px-1.5 py-2 font-medium whitespace-nowrap">Job Amt</th>
                     <th className="text-right px-1 xl:px-1.5 py-2 font-medium text-green-500 whitespace-nowrap">Svc Comm</th>
                     <th className="text-right px-1 xl:px-1.5 py-2 font-medium text-blue-400 whitespace-nowrap">Pipe Share</th>
-                    <th className="text-right px-1 xl:px-1.5 py-2 font-medium text-green-600 dark:text-green-400 whitespace-nowrap">Co. Share</th>
+                    <th className="text-right px-1 xl:px-1.5 py-2 font-medium text-green-600 dark:text-green-400 whitespace-nowrap">Co. Share After Cost</th>
                     <th className="text-right px-1 xl:px-1.5 py-2 font-medium text-orange-400 whitespace-nowrap">Owner Share</th>
                     <th className="text-right px-1 xl:px-1.5 py-2 font-medium text-red-500 whitespace-nowrap">Fuel Exp.</th>
                     <th className="text-right px-1 xl:px-1.5 py-2 font-medium text-red-500 whitespace-nowrap">Other Exp.</th>
                     <th className="text-right px-1 xl:px-1.5 py-2 font-medium whitespace-nowrap">Balance</th>
+                    <th className="px-1 py-2 w-6"></th>
                   </tr>
                 </thead>
                 <tbody className="tabular-nums">
@@ -786,67 +838,87 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                       <td className={`px-1 xl:px-1.5 py-2 text-right font-bold whitespace-nowrap ${fullAccounting.openingBalance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
                         {formatCurrency(fullAccounting.openingBalance)}
                       </td>
+                      <td className="px-1 py-2"></td>
                     </tr>
                   )}
 
-                  {fullAccounting.rows.map((row, idx) => (
-                    <tr key={row.id} className="border-t hover:bg-muted/30 transition-colors">
-                      <td className="px-1 xl:px-1.5 py-2 text-center text-muted-foreground">{idx + 1}</td>
-                      <td className="px-1 xl:px-1.5 py-2 text-muted-foreground whitespace-nowrap">{formatDate(row.date)}</td>
-                      <td className="px-1 xl:px-1.5 py-2 max-w-[115px] break-words">
-                        <div className={`font-medium leading-tight ${
-                          row.sourceType === 'job'
-                            ? 'text-foreground'
-                            : row.sourceType === 'fuel'
-                              ? 'text-orange-600 dark:text-orange-400'
-                              : 'text-red-600 dark:text-red-400'
-                        }`}>
-                          {row.particulars}
-                        </div>
-                        {row.particularsSub && (
-                          <div className="text-[10px] text-muted-foreground mt-0.5 leading-snug break-words">{row.particularsSub}</div>
-                        )}
-                      </td>
-                      <td className="px-1 xl:px-1.5 py-2 max-w-[110px] break-words">
-                        <div className="font-medium leading-tight">{row.party}</div>
-                        {row.partySub && <div className="text-[10px] text-muted-foreground leading-snug">{row.partySub}</div>}
-                      </td>
-                      <td className="px-1 xl:px-1.5 py-2 whitespace-nowrap">
-                        {row.reference !== '—' ? (
-                          <Badge variant="outline" className="text-[10px] xl:text-[11px] px-1 py-0 font-mono">{row.reference}</Badge>
-                        ) : (
-                          <span className="text-muted-foreground">—</span>
-                        )}
-                      </td>
-                      <td className="px-1 xl:px-1.5 py-2 max-w-[125px]">
-                        <DepthRateCell info={row.depthRate} compact />
-                      </td>
-                      <td className="px-1 xl:px-1.5 py-2 text-right font-semibold whitespace-nowrap">
-                        {row.jobAmount != null ? formatCurrency(row.jobAmount) : <span className="text-muted-foreground font-normal">—</span>}
-                      </td>
-                      <td className="px-1 xl:px-1.5 py-2 text-right text-green-500 whitespace-nowrap">
-                        {row.svcComm != null ? formatCurrency(row.svcComm) : <span className="text-muted-foreground">—</span>}
-                      </td>
-                      <td className="px-1 xl:px-1.5 py-2 text-right text-blue-400 whitespace-nowrap">
-                        {row.pipeShare != null ? formatCurrency(row.pipeShare) : <span className="text-muted-foreground">—</span>}
-                      </td>
-                      <td className="px-1 xl:px-1.5 py-2 text-right font-bold text-green-600 dark:text-green-400 whitespace-nowrap">
-                        {row.coShare != null ? formatCurrency(row.coShare) : <span className="text-muted-foreground font-normal">—</span>}
-                      </td>
-                      <td className="px-1 xl:px-1.5 py-2 text-right font-bold text-orange-400 whitespace-nowrap">
-                        {row.ownerShare != null ? formatCurrency(row.ownerShare) : <span className="text-muted-foreground font-normal">—</span>}
-                      </td>
-                      <td className="px-1 xl:px-1.5 py-2 text-right font-semibold text-red-500 whitespace-nowrap">
-                        {row.fuelExpense != null ? formatCurrency(row.fuelExpense) : <span className="text-muted-foreground font-normal">—</span>}
-                      </td>
-                      <td className="px-1 xl:px-1.5 py-2 text-right font-semibold text-red-500 whitespace-nowrap">
-                        {row.otherExpense != null ? formatCurrency(row.otherExpense) : <span className="text-muted-foreground font-normal">—</span>}
-                      </td>
-                      <td className={`px-1 xl:px-1.5 py-2 text-right font-bold whitespace-nowrap ${row.balance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
-                        {formatCurrency(row.balance)}
-                      </td>
-                    </tr>
-                  ))}
+                  {fullAccounting.rows.map((row, idx) => {
+                    const isJobExpandable = row.sourceType === 'job' && Boolean(row.invoice)
+                    const isRowExpanded = isJobExpandable && expandedFull === row.id
+                    return (
+                    <React.Fragment key={row.id}>
+                      <tr
+                        className={`border-t hover:bg-muted/30 transition-colors ${isJobExpandable ? 'cursor-pointer' : ''}`}
+                        onClick={isJobExpandable ? () => setExpandedFull(isRowExpanded ? null : row.id) : undefined}
+                      >
+                        <td className="px-1 xl:px-1.5 py-2 text-center text-muted-foreground">{idx + 1}</td>
+                        <td className="px-1 xl:px-1.5 py-2 text-muted-foreground whitespace-nowrap">{formatDate(row.date)}</td>
+                        <td className="px-1 xl:px-1.5 py-2 max-w-[115px] break-words">
+                          <div className={`font-medium leading-tight ${
+                            row.sourceType === 'job'
+                              ? 'text-foreground'
+                              : row.sourceType === 'fuel'
+                                ? 'text-orange-600 dark:text-orange-400'
+                                : 'text-red-600 dark:text-red-400'
+                          }`}>
+                            {row.particulars}
+                          </div>
+                          {row.particularsSub && (
+                            <div className="text-[10px] text-muted-foreground mt-0.5 leading-snug break-words">{row.particularsSub}</div>
+                          )}
+                        </td>
+                        <td className="px-1 xl:px-1.5 py-2 max-w-[110px] break-words">
+                          <div className="font-medium leading-tight">{row.party}</div>
+                          {row.partySub && <div className="text-[10px] text-muted-foreground leading-snug">{row.partySub}</div>}
+                        </td>
+                        <td className="px-1 xl:px-1.5 py-2 whitespace-nowrap">
+                          {row.reference !== '—' ? (
+                            <Badge variant="outline" className="text-[10px] xl:text-[11px] px-1 py-0 font-mono">{row.reference}</Badge>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </td>
+                        <td className="px-1 xl:px-1.5 py-2 max-w-[125px]">
+                          <DepthRateCell info={row.depthRate} compact />
+                        </td>
+                        <td className="px-1 xl:px-1.5 py-2 text-right font-semibold whitespace-nowrap">
+                          {row.jobAmount != null ? formatCurrency(row.jobAmount) : <span className="text-muted-foreground font-normal">—</span>}
+                        </td>
+                        <td className="px-1 xl:px-1.5 py-2 text-right text-green-500 whitespace-nowrap">
+                          {row.svcComm != null ? formatCurrency(row.svcComm) : <span className="text-muted-foreground">—</span>}
+                        </td>
+                        <td className="px-1 xl:px-1.5 py-2 text-right text-blue-400 whitespace-nowrap">
+                          {row.pipeShare != null ? formatCurrency(row.pipeShare) : <span className="text-muted-foreground">—</span>}
+                        </td>
+                        <td className={`px-1 xl:px-1.5 py-2 text-right font-bold whitespace-nowrap ${row.coShare != null && row.coShare < 0 ? 'text-red-500' : 'text-green-600 dark:text-green-400'}`}>
+                          {row.coShare != null ? formatCurrency(row.coShare) : <span className="text-muted-foreground font-normal">—</span>}
+                        </td>
+                        <td className="px-1 xl:px-1.5 py-2 text-right font-bold text-orange-400 whitespace-nowrap">
+                          {row.ownerShare != null ? formatCurrency(row.ownerShare) : <span className="text-muted-foreground font-normal">—</span>}
+                        </td>
+                        <td className="px-1 xl:px-1.5 py-2 text-right font-semibold text-red-500 whitespace-nowrap">
+                          {row.fuelExpense != null ? formatCurrency(row.fuelExpense) : <span className="text-muted-foreground font-normal">—</span>}
+                        </td>
+                        <td className="px-1 xl:px-1.5 py-2 text-right font-semibold text-red-500 whitespace-nowrap">
+                          {row.otherExpense != null ? formatCurrency(row.otherExpense) : <span className="text-muted-foreground font-normal">—</span>}
+                        </td>
+                        <td className={`px-1 xl:px-1.5 py-2 text-right font-bold whitespace-nowrap ${row.balance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
+                          {formatCurrency(row.balance)}
+                        </td>
+                        <td className="px-1 py-2 text-center text-muted-foreground">
+                          {isJobExpandable && (isRowExpanded ? <ChevronDown className="h-3.5 w-3.5 inline" /> : <ChevronRight className="h-3.5 w-3.5 inline" />)}
+                        </td>
+                      </tr>
+                      {isRowExpanded && (
+                        <tr>
+                          <td colSpan={15} className="p-0">
+                            <InvoiceBreakdown invoice={row.invoice} />
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                    )
+                  })}
 
                   {/* Opening Balance (B/F) below oldest row when Newest First ↓ */}
                   {fullAccounting.hasOpeningBalance && fullSortOrder === 'desc' && (
@@ -859,6 +931,7 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                       <td className={`px-1 xl:px-1.5 py-2 text-right font-bold whitespace-nowrap ${fullAccounting.openingBalance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
                         {formatCurrency(fullAccounting.openingBalance)}
                       </td>
+                      <td className="px-1 py-2"></td>
                     </tr>
                   )}
 
@@ -868,13 +941,14 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                     <td className="px-1 xl:px-1.5 py-2.5 text-right whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalJobRevenue)}</td>
                     <td className="px-1 xl:px-1.5 py-2.5 text-right text-green-500 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalServiceComm)}</td>
                     <td className="px-1 xl:px-1.5 py-2.5 text-right text-blue-400 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalPipeShare)}</td>
-                    <td className="px-1 xl:px-1.5 py-2.5 text-right text-green-600 dark:text-green-400 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalCompanyShare)}</td>
+                    <td className={`px-1 xl:px-1.5 py-2.5 text-right whitespace-nowrap ${fullAccounting.totals.totalCompanyShare >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>{formatCurrency(fullAccounting.totals.totalCompanyShare)}</td>
                     <td className="px-1 xl:px-1.5 py-2.5 text-right text-orange-400 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalOwnerShare)}</td>
                     <td className="px-1 xl:px-1.5 py-2.5 text-right text-red-500 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalFuel)}</td>
                     <td className="px-1 xl:px-1.5 py-2.5 text-right text-red-500 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalOtherExpenses)}</td>
                     <td className={`px-1 xl:px-1.5 py-2.5 text-right whitespace-nowrap ${fullAccounting.closingBalance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
                       {formatCurrency(fullAccounting.closingBalance)}
                     </td>
+                    <td className="px-1"></td>
                   </tr>
                 </tbody>
               </table>

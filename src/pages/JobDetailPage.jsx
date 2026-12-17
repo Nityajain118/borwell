@@ -9,7 +9,9 @@ import JobMeasurementsEditor, {
   createInitialMeasurements,
   validateMeasurements,
   buildMeasurementsPayload,
+  isDepthRow,
 } from '@/components/JobMeasurementsEditor'
+import { calcMaterialItemCostProfit, summarizeMaterialCosts } from '@/lib/drilling'
 import { JobStatusBadge, InvoiceStatusBadge, BillingStatusBadge } from '@/components/StatusBadge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -115,7 +117,7 @@ function DrillDetailsModal({ open, onClose, job, onSave, loading, markComplete }
 
   return (
     <Dialog open={open} onOpenChange={onClose}>
-      <DialogContent className="max-w-3xl max-h-[90vh] flex flex-col">
+      <DialogContent className="w-[96vw] max-w-[96vw] sm:max-w-4xl lg:max-w-5xl xl:max-w-6xl max-h-[90vh] px-0 flex flex-col">
         <DialogHeader>
           <DialogTitle>{modalTitle}</DialogTitle>
         </DialogHeader>
@@ -441,6 +443,91 @@ export default function JobDetailPage() {
           )}
         </div>
       </Card>
+
+      {/* Materials & Margin Summary (Internal Job Details) */}
+      {(() => {
+        let parsedMats = []
+        try { parsedMats = job.materials ? JSON.parse(job.materials) : [] } catch {}
+        const activeMats = (Array.isArray(parsedMats) ? parsedMats : []).filter(
+          it => !isDepthRow(it) && ((parseFloat(it?.qty) || 0) > 0 || (parseFloat(it?.rate) || 0) > 0)
+        )
+        if (activeMats.length === 0) return null
+        const matSummary = summarizeMaterialCosts(activeMats)
+        return (
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base flex items-center gap-2">
+                <Package className="h-4 w-4" />Materials &amp; Margin
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div className="space-y-2">
+                {activeMats.map((it, i) => {
+                  const matCalc = calcMaterialItemCostProfit(it)
+                  const unitSuffix = it.unit ? `/${it.unit}` : ''
+                  const isLoss = matCalc.hasCustomCost && Number(matCalc.marginPerUnit) < 0
+                  return (
+                    <div key={i} className="p-3 rounded-lg bg-muted/30 space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-sm">
+                        <div className="min-w-0">
+                          <span className="font-semibold">{it.name || 'Material'}</span>
+                          <span className="text-muted-foreground ml-2 text-xs">
+                            {matCalc.qty}{it.unit ? ` ${it.unit}` : ''} × {formatCurrency(matCalc.sellingRate)}{unitSuffix}
+                          </span>
+                        </div>
+                        <span className="font-semibold tabular-nums shrink-0">{formatCurrency(matCalc.customerAmount)}</span>
+                      </div>
+                      {matCalc.hasCustomCost && (
+                        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground tabular-nums pt-1 border-t border-border/40">
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                            <span>My Cost Rate: <strong className="text-amber-600 dark:text-amber-400">{formatCurrency(matCalc.costRate)}{unitSuffix}</strong></span>
+                            <span>·</span>
+                            <span>Actual Cost: <strong className="text-amber-600 dark:text-amber-400">{formatCurrency(matCalc.actualCost)}</strong></span>
+                            <span>·</span>
+                            <span>
+                              My Margin:{' '}
+                              <strong className={isLoss ? 'text-red-500' : 'text-green-600 dark:text-green-400'}>
+                                {formatCurrency(matCalc.marginPerUnit)}{unitSuffix}{isLoss ? ' (Loss)' : ''}
+                              </strong>
+                            </span>
+                          </div>
+                          <span className={Number(matCalc.totalMargin) >= 0 ? 'text-green-600 dark:text-green-400 font-semibold' : 'text-red-500 font-semibold'}>
+                            Total Margin: {formatCurrency(matCalc.totalMargin)}{matCalc.marginPct !== null ? ` (${matCalc.marginPct}%)` : ''}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+              {matSummary.hasCustomCosts && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 rounded-md border border-amber-500/20 bg-amber-500/[0.05] p-3 text-xs tabular-nums">
+                  <div>
+                    <p className="text-muted-foreground">Material Selling</p>
+                    <p className="font-semibold text-sm">{formatCurrency(matSummary.materialSellingAmt)}</p>
+                  </div>
+                  <div>
+                    <p className="text-muted-foreground">Actual Cost</p>
+                    <p className="font-semibold text-sm text-amber-600 dark:text-amber-400">{formatCurrency(matSummary.actualMaterialCost)}</p>
+                  </div>
+                  <div>
+                    <p className="text-muted-foreground">Total Margin</p>
+                    <p className={`font-bold text-sm ${matSummary.materialProfit >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
+                      {formatCurrency(matSummary.materialProfit)}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-muted-foreground">Margin %</p>
+                    <p className={`font-bold text-sm ${(matSummary.marginPct ?? 0) >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
+                      {matSummary.marginPct !== null ? `${matSummary.marginPct}%` : '—'}
+                    </p>
+                  </div>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )
+      })()}
 
       {/* Pipe Usage */}
       {job.job_pipe_usage?.length > 0 && (

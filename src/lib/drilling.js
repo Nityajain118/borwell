@@ -336,46 +336,116 @@ export function hasCustomCostRate(item) {
 }
 
 /**
- * Compute Customer Amount, Actual Material Cost, Material Profit, and Gross Profit Margin (%)
- * for a single material line item.
+ * Compute Customer Amount, Actual Material Cost, Margin per Unit, Total Material Margin (Profit),
+ * and Gross Profit Margin (%) for a single material line item.
  */
 export function calcMaterialItemCostProfit(item) {
+  const hasQtyInput  = item?.qty  !== undefined && item?.qty  !== null && item?.qty  !== ''
+  const hasRateInput = item?.rate !== undefined && item?.rate !== null && item?.rate !== ''
   const qty = parseFloat(item?.qty) || 0
   const sellingRate = parseFloat(item?.rate) || 0
-  const rawAmt = item?.amount !== undefined && item?.amount !== null && item?.amount !== ''
-    ? Number(item.amount)
-    : qty * sellingRate
+  const rawAmt = (hasQtyInput || hasRateInput)
+    ? qty * sellingRate
+    : (item?.amount !== undefined && item?.amount !== null && item?.amount !== '' ? Number(item.amount) : 0)
   const customerAmount = Number.isFinite(rawAmt) ? round2(rawAmt) : 0
   const costRate = parseCostRate(item?.cost_rate)
-  const hasCustomCost = costRate !== null && qty > 0
+  const hasCostRate = costRate !== null
+  const marginPerUnit = hasCostRate ? round2(sellingRate - costRate) : null
+  const hasCustomCost = hasCostRate && qty > 0
 
   if (!hasCustomCost) {
     return {
       qty,
       sellingRate,
       customerAmount,
+      hasCostRate,
       hasCustomCost: false,
-      costRate: null,
+      costRate,
+      marginPerUnit,
       actualCost: null,
+      totalMargin: null,
       profit: null,
       marginPct: null,
     }
   }
 
   const actualCost = round2(qty * costRate)
-  const profit = round2(customerAmount - actualCost)
-  const marginPct = customerAmount > 0 ? round2((profit / customerAmount) * 100) : 0
+  const totalMargin = round2(customerAmount - actualCost)
+  const marginPct = customerAmount > 0 ? round2((totalMargin / customerAmount) * 100) : null
 
   return {
     qty,
     sellingRate,
     customerAmount,
+    hasCostRate: true,
     hasCustomCost: true,
     costRate,
+    marginPerUnit,
     actualCost,
-    profit,
+    totalMargin,
+    profit: totalMargin,
     marginPct,
   }
+}
+
+/**
+ * Resolve invoice `line_items` with a safe read-only fallback to joined `borewell_jobs.materials`
+ * for historical invoices created before `cost_rate` was persisted into `invoices.line_items`.
+ * Never mutates stored records and never fabricates costs when absent in both sources.
+ */
+export function resolveInvoiceLineItemsWithCostFallback(invoice) {
+  let lineItems = []
+  try {
+    const parsed = typeof invoice?.line_items === 'string'
+      ? JSON.parse(invoice.line_items)
+      : invoice?.line_items
+    lineItems = Array.isArray(parsed) ? parsed : []
+  } catch {
+    lineItems = []
+  }
+  if (lineItems.length === 0) return []
+
+  const rawJobMaterials = invoice?.borewell_jobs?.materials
+  if (!rawJobMaterials) return lineItems
+
+  let jobMats = []
+  try {
+    const parsed = typeof rawJobMaterials === 'string' ? JSON.parse(rawJobMaterials) : rawJobMaterials
+    jobMats = Array.isArray(parsed) ? parsed : []
+  } catch {
+    jobMats = []
+  }
+  if (jobMats.length === 0) return lineItems
+
+  const byName = new Map()
+  for (const m of jobMats) {
+    const nameKey = String(m?.name || '').trim().toLowerCase()
+    if (!nameKey || nameKey === 'depth' || nameKey.startsWith('drill')) continue
+    const cr = parseCostRate(m?.cost_rate)
+    const mq = parseFloat(m?.qty) || 0
+    if (cr === null || mq <= 0) continue
+    if (!byName.has(nameKey)) byName.set(nameKey, [])
+    byName.get(nameKey).push({ costRate: cr, qty: mq, rate: parseFloat(m?.rate) || 0 })
+  }
+  if (byName.size === 0) return lineItems
+
+  return lineItems.map(it => {
+    if (parseCostRate(it?.cost_rate) !== null) return it
+    const nameKey = String(it?.name || '').trim().toLowerCase()
+    if (!nameKey || nameKey === 'depth' || nameKey.startsWith('drill')) return it
+    const candidates = byName.get(nameKey)
+    if (!candidates || candidates.length === 0) return it
+    let matched = null
+    if (candidates.length === 1) {
+      matched = candidates[0]
+    } else {
+      const iq = parseFloat(it?.qty) || 0
+      const ir = parseFloat(it?.rate) || 0
+      matched = candidates.find(c => Math.abs(c.qty - iq) < 0.01 && Math.abs(c.rate - ir) < 0.01) || null
+    }
+    if (!matched) return it
+    return { ...it, cost_rate: matched.costRate }
+  })
 }
 
 /**
@@ -543,4 +613,151 @@ export function buildPersistedInvoiceLineItems(items = []) {
       }
       return row
     })
+}
+
+// ─── Canonical Completed Drilling Feet Engine ────────────────────────────────
+// Authoritative statuses representing completed borewell drilling:
+//   - 'completed', 'invoice_generated', 'partially_paid', 'fully_paid'
+// Excluded statuses:
+//   - 'pending', 'vehicle_assigned', 'dispatched', 'in_progress', 'cancelled'
+export const COMPLETED_DRILLING_STATUSES = new Set([
+  'completed',
+  'invoice_generated',
+  'partially_paid',
+  'fully_paid',
+])
+
+export function isCompletedDrillingStatus(status) {
+  return COMPLETED_DRILLING_STATUSES.has(String(status || '').trim().toLowerCase())
+}
+
+function parsePositiveNum(val) {
+  if (val === null || val === undefined || val === '') return 0
+  const n = Number(val)
+  return Number.isFinite(n) && n > 0 ? n : 0
+}
+
+/**
+ * Extract completed drilling depth (in feet) for a single borewell job.
+ * - Excludes pending, assigned, dispatched, in_progress, and cancelled jobs.
+ * - Handles multi-borewell arrays (`job.borewells`) if present by summing their
+ *   individual depths without double-counting `job.total_depth_ft`.
+ * - Uses authoritative `job.total_depth_ft` (or legacy `job.depth_feet`) when present.
+ * - Safely falls back to explicit drilling/depth `ft` rows in `job.materials`
+ *   ONLY when `total_depth_ft` is absent/0 (never double-counting both).
+ * - Guards against null, NaN, negative, or malformed values.
+ */
+export function getJobCompletedDrillingFeet(job) {
+  if (!job || !isCompletedDrillingStatus(job.status)) return 0
+
+  // 1. If a job record contains an explicit sub-borewells array, sum unique child depths
+  if (Array.isArray(job.borewells) && job.borewells.length > 0) {
+    let subTotal = 0
+    for (const bw of job.borewells) {
+      if (!bw) continue
+      // Skip child entries explicitly marked cancelled/pending if status is present
+      if (bw.status && !isCompletedDrillingStatus(bw.status)) continue
+      subTotal += parsePositiveNum(bw.total_depth_ft ?? bw.depth_ft ?? bw.depth_feet ?? bw.depth)
+    }
+    if (subTotal > 0) return round2(subTotal)
+  }
+
+  // 2. Primary authoritative column on `borewell_jobs`
+  const primaryDepth = parsePositiveNum(job.total_depth_ft ?? job.depth_feet)
+  if (primaryDepth > 0) return round2(primaryDepth)
+
+  // 3. Safe fallback: explicit drilling/depth ft rows in `job.materials` JSON
+  if (job.materials) {
+    let mats = []
+    try {
+      const parsed = typeof job.materials === 'string' ? JSON.parse(job.materials) : job.materials
+      mats = Array.isArray(parsed) ? parsed : []
+    } catch {
+      mats = []
+    }
+    let matDepth = 0
+    for (const m of mats) {
+      if (!m) continue
+      const name = String(m.name || '').trim().toLowerCase()
+      if (!/^(drilling|depth)(\s|$|[\d–\-:(])/.test(name)) continue
+      if (/(pipe|pvc|\bms\b|casing|filter|weld|flush|recut|manual|lump|extra|transport|motor|pump|cable)/i.test(name)) {
+        continue
+      }
+      const unit = String(m.unit || '').trim().toLowerCase()
+      if (unit && !['ft', 'ft.', 'feet', 'foot'].includes(unit)) continue
+      matDepth += parsePositiveNum(m.qty)
+    }
+    if (matDepth > 0) return round2(matDepth)
+  }
+
+  return 0
+}
+
+/**
+ * Resolve the canonical date (YYYY-MM-DD) for filtering a borewell job's drilling feet.
+ */
+export function getJobDrillingDate(job) {
+  const raw = job?.job_date || job?.completion_date || ''
+  return String(raw).slice(0, 10)
+}
+
+/**
+ * Sum completed drilling feet across a list of jobs (deduplicated by `job.id`),
+ * optionally filtered by `{ vehicleId, from, to }`.
+ */
+export function sumCompletedDrillingFeet(jobs = [], options = {}) {
+  const { vehicleId = null, from = null, to = null } = options || {}
+  const seen = new Set()
+  let total = 0
+
+  for (const job of (jobs || [])) {
+    if (!job) continue
+    if (job.id) {
+      if (seen.has(job.id)) continue
+      seen.add(job.id)
+    }
+    if (vehicleId && job.vehicle_id !== vehicleId) continue
+    if (from || to) {
+      const d = getJobDrillingDate(job)
+      if (!d) continue
+      if (from && d < from) continue
+      if (to && d > to) continue
+    }
+    total += getJobCompletedDrillingFeet(job)
+  }
+
+  return round2(total)
+}
+
+/**
+ * Aggregate completed drilling feet per vehicle_id in a single O(N) pass
+ * (deduplicated by `job.id`). Returns `{ byVehicle: Map<vehicleId, number>, total: number }`.
+ */
+export function summarizeDrillingFeetByVehicle(jobs = [], options = {}) {
+  const { from = null, to = null } = options || {}
+  const seen = new Set()
+  const byVehicle = new Map()
+  let total = 0
+
+  for (const job of (jobs || [])) {
+    if (!job) continue
+    if (job.id) {
+      if (seen.has(job.id)) continue
+      seen.add(job.id)
+    }
+    if (from || to) {
+      const d = getJobDrillingDate(job)
+      if (!d) continue
+      if (from && d < from) continue
+      if (to && d > to) continue
+    }
+    const ft = getJobCompletedDrillingFeet(job)
+    if (ft <= 0) continue
+    total += ft
+    if (job.vehicle_id) {
+      byVehicle.set(job.vehicle_id, round2((byVehicle.get(job.vehicle_id) || 0) + ft))
+    }
+  }
+
+  return { byVehicle, total: round2(total) }
 }

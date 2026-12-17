@@ -15,7 +15,8 @@
 
 import { formatCurrency, formatDate, todayLocalISO } from './format'
 import { escapeCSVCell, buildCSVContent, downloadCSVFile } from './exportUtils'
-import { extractJobDepthRate, formatDepthRateDisplay, calcMaterialItemCostProfit } from './drilling'
+import { extractJobDepthRate, formatDepthRateDisplay, calcMaterialItemCostProfit, resolveInvoiceLineItemsWithCostFallback } from './drilling'
+import { getCompanyShareAfterCost } from './api'
 import kushwahaLogoUrl from '@/assets/kushwaha-logo.png'
 
 const INR_EXCEL_FMT = '"₹"#,##,##0.00'
@@ -297,7 +298,7 @@ export function buildJobAccountingCSV({ invoices = [], summary = {}, meta = {} }
   out.push(['Vehicle', vehicleName, 'Reg. No.', vehicleReg || '—', 'Date Range', periodLabel, 'Generated', formatDate(todayLocalISO())])
   out.push([])
   out.push(['JOB ACCOUNTING SUMMARY'])
-  out.push(['Total Jobs', 'Total Job Amount (INR)', 'Service Commission (INR)', 'Pipe Share (INR)', 'Company Share (INR)', 'Owner Share (INR)'])
+  out.push(['Total Jobs', 'Total Job Amount (INR)', 'Service Commission (INR)', 'Pipe Share (INR)', 'Co. Share After Cost (INR)', 'Owner Share (INR)'])
   out.push([
     Number(summary.jobCount || invoices.length || 0),
     Number(summary.totalInv || 0),
@@ -317,7 +318,7 @@ export function buildJobAccountingCSV({ invoices = [], summary = {}, meta = {} }
     'Total Job Amount',
     'Service Commission',
     'Pipe Share',
-    'Company Share',
+    'Co. Share After Cost',
     'Owner Share',
   ])
 
@@ -333,7 +334,7 @@ export function buildJobAccountingCSV({ invoices = [], summary = {}, meta = {} }
       Number(inv.final_amount || 0),
       Number(inv.serviceCommission || 0),
       Number(inv.pipeShare || 0),
-      Number(inv.totalCompanyShare || 0),
+      getCompanyShareAfterCost(inv),
       Number(inv.vehicleOwnerShare || 0),
     ])
   })
@@ -426,7 +427,7 @@ export async function buildJobAccountingExcelBuffer({ invoices = [], summary = {
     'Total Job Amount',
     'Service Commission',
     'Pipe Share',
-    'Company Share',
+    'Co. Share After Cost',
     'Owner Share',
   ]
   const headerRow = ws.getRow(6)
@@ -460,7 +461,7 @@ export async function buildJobAccountingExcelBuffer({ invoices = [], summary = {
       Number(inv.final_amount || 0),
       Number(inv.serviceCommission || 0),
       Number(inv.pipeShare || 0),
-      Number(inv.totalCompanyShare || 0),
+      getCompanyShareAfterCost(inv),
       Number(inv.vehicleOwnerShare || 0),
     ])
     row.height = 22
@@ -569,7 +570,7 @@ export async function generateJobAccountingPDF({ invoices = [], summary = {}, me
       { label: 'Total Job Amount',    value: fmt(summary.totalInv || 0),                  rgb: [37, 99, 235] },
       { label: 'Service Commission',  value: fmt(summary.totalSvcComm || 0),              rgb: [22, 163, 74] },
       { label: 'Pipe Share',          value: fmt(summary.totalPipeShare || 0),            rgb: [2, 132, 199] },
-      { label: 'Company Share',       value: fmt(summary.totalCoShare || 0),              rgb: [21, 128, 61] },
+      { label: 'Co. Share After Cost', value: fmt(summary.totalCoShare || 0),             rgb: Number(summary.totalCoShare || 0) >= 0 ? [21, 128, 61] : [220, 38, 38] },
       { label: 'Owner Share',         value: fmt(summary.totalOwner || 0),                rgb: [234, 88, 12] },
     ],
     y,
@@ -586,7 +587,7 @@ export async function generateJobAccountingPDF({ invoices = [], summary = {}, me
     'Total Job Amount',
     'Service Comm.',
     'Pipe Share',
-    'Company Share',
+    'Co. Share After Cost',
     'Owner Share',
   ]]
 
@@ -602,7 +603,7 @@ export async function generateJobAccountingPDF({ invoices = [], summary = {}, me
       fmt(inv.final_amount || 0),
       fmt(inv.serviceCommission || 0),
       fmt(inv.pipeShare || 0),
-      fmt(inv.totalCompanyShare || 0),
+      fmt(getCompanyShareAfterCost(inv)),
       fmt(inv.vehicleOwnerShare || 0),
     ]
   })
@@ -714,7 +715,7 @@ export function buildFullAccountingCSV({ fullAccounting = {}, meta = {} }) {
   out.push(['FULL ACCOUNTING SUMMARY'])
   out.push([
     'Total Job Revenue (INR)',
-    'Company Share Earned (INR)',
+    'Co. Share After Cost (INR)',
     'Owner Share (INR)',
     'Total Fuel Expense (INR)',
     'Labour Expense (INR)',
@@ -753,7 +754,7 @@ export function buildFullAccountingCSV({ fullAccounting = {}, meta = {} }) {
     'Job Amount',
     'Service Commission',
     'Pipe Share',
-    'Company Share',
+    'Co. Share After Cost',
     'Owner Share',
     'Fuel Expense',
     'Labour Expense',
@@ -881,7 +882,7 @@ export async function buildFullAccountingExcelBuffer({ fullAccounting = {}, meta
     'Job Amount',
     'Service Commission',
     'Pipe Share',
-    'Company Share',
+    'Co. Share After Cost',
     'Owner Share',
     'Fuel Expense',
     'Labour Expense',
@@ -1077,7 +1078,7 @@ export async function generateFullAccountingPDF({ fullAccounting = {}, meta = {}
     doc,
     [
       { label: 'Total Job Revenue',  value: fmt(totals.totalJobRevenue || 0),   rgb: [37, 99, 235] },
-      { label: 'Company Share',      value: fmt(totals.totalCompanyShare || 0), rgb: [21, 128, 61] },
+      { label: 'Co. Share After Cost', value: fmt(totals.totalCompanyShare || 0), rgb: Number(totals.totalCompanyShare || 0) >= 0 ? [21, 128, 61] : [220, 38, 38] },
       { label: 'Owner Share',        value: fmt(totals.totalOwnerShare || 0),   rgb: [234, 88, 12] },
       { label: 'Total Fuel Expense', value: fmt(totals.totalFuel || 0),         rgb: [220, 38, 38] },
       { label: 'Labour + Other Exp', value: fmt(Number((totalLabour + totalOtherOnly).toFixed(2))), rgb: [220, 38, 38] },
@@ -1118,7 +1119,7 @@ export async function generateFullAccountingPDF({ fullAccounting = {}, meta = {}
     'Job Amount',
     'Svc Comm',
     'Pipe Share',
-    'Co. Share',
+    'Co. Share After Cost',
     'Owner Share',
     'Fuel Exp.',
     'Labour Exp.',
@@ -1292,17 +1293,7 @@ function extractBreakdownRowsForPdf(inv, supportsRupee) {
   const fmt = (v) => pdfCurrency(v, supportsRupee)
   const sym = supportsRupee ? '₹' : 'Rs. '
 
-  let lineItems = []
-  try {
-    if (Array.isArray(inv?.line_items)) {
-      lineItems = inv.line_items
-    } else if (typeof inv?.line_items === 'string' && inv.line_items.trim()) {
-      const parsed = JSON.parse(inv.line_items)
-      if (Array.isArray(parsed)) lineItems = parsed
-    }
-  } catch {
-    lineItems = []
-  }
+  const lineItems = resolveInvoiceLineItemsWithCostFallback(inv)
 
   const extraCharges = Array.isArray(inv?.invoice_charges) ? inv.invoice_charges : []
   const rows = []
@@ -1333,7 +1324,8 @@ function extractBreakdownRowsForPdf(inv, supportsRupee) {
     let itemText = String(it?.name || 'Item').trim() || 'Item'
     if (matCalc.hasCustomCost) {
       const costUnit = it?.unit ? `/${it.unit}` : ''
-      itemText += `\nMy Cost: ${sym}${matCalc.costRate}${costUnit} · Actual Cost: ${fmt(matCalc.actualCost)} · Profit: ${fmt(matCalc.profit)} (${matCalc.marginPct}%)`
+      const pctSuffix = matCalc.marginPct !== null ? ` (${matCalc.marginPct}%)` : ''
+      itemText += `\nMy Cost: ${fmt(matCalc.costRate)}${costUnit} · My Margin: ${fmt(matCalc.marginPerUnit)}${costUnit} · Actual Cost: ${fmt(matCalc.actualCost)} · Total Margin: ${fmt(matCalc.totalMargin)}${pctSuffix}`
     }
 
     rows.push({
@@ -1428,9 +1420,10 @@ function renderJobWithBreakdownBlock(doc, autoTable, {
   // 1. Main Job Row Table (mirrors existing Job Accounting / Full Accounting columns)
   const isFull = Boolean(fullRow)
   const mainHead = isFull
-    ? [['S.No.', 'Date', 'Customer', 'Village', 'Invoice', 'Depth × Rate', 'Job Amt', 'Svc Comm', 'Pipe Share', 'Co. Share', 'Owner Share', 'Balance']]
-    : [['S.No.', 'Date', 'Customer', 'Village', 'Invoice', 'Depth × Rate', 'Total Job', 'Svc Comm', 'Pipe Share', 'Co. Share', 'Owner Share']]
+    ? [['S.No.', 'Date', 'Customer', 'Village', 'Invoice', 'Depth × Rate', 'Job Amt', 'Svc Comm', 'Pipe Share', 'Co. Share After Cost', 'Owner Share', 'Balance']]
+    : [['S.No.', 'Date', 'Customer', 'Village', 'Invoice', 'Depth × Rate', 'Total Job', 'Svc Comm', 'Pipe Share', 'Co. Share After Cost', 'Owner Share']]
 
+  const invCoShareAfterCost = getCompanyShareAfterCost(inv)
   const mainRow = isFull
     ? [[
         String(serialNo),
@@ -1442,7 +1435,7 @@ function renderJobWithBreakdownBlock(doc, autoTable, {
         fmt(fullRow.jobAmount ?? inv?.final_amount ?? 0),
         fmt(fullRow.svcComm ?? inv?.serviceCommission ?? 0),
         fmt(fullRow.pipeShare ?? inv?.pipeShare ?? 0),
-        fmt(fullRow.coShare ?? inv?.totalCompanyShare ?? 0),
+        fmt(fullRow.coShare ?? invCoShareAfterCost),
         fmt(fullRow.ownerShare ?? inv?.vehicleOwnerShare ?? 0),
         {
           content: fmt(fullRow.balance || 0),
@@ -1459,7 +1452,7 @@ function renderJobWithBreakdownBlock(doc, autoTable, {
         fmt(inv?.final_amount || 0),
         fmt(inv?.serviceCommission || 0),
         fmt(inv?.pipeShare || 0),
-        fmt(inv?.totalCompanyShare || 0),
+        fmt(invCoShareAfterCost),
         fmt(inv?.vehicleOwnerShare || 0),
       ]]
 
@@ -1643,7 +1636,7 @@ function renderJobWithBreakdownBlock(doc, autoTable, {
     { label: 'Svc Commission (10%)', val: fmt(inv?.serviceCommission || 0), rgb: [22, 163, 74] },
     { label: 'Pipe Amt',             val: fmt(inv?.pipeAmt || 0),           rgb: [15, 23, 42] },
     { label: 'Pipe Share (100%)',    val: fmt(inv?.pipeShare || 0),         rgb: [2, 132, 199] },
-    { label: 'Company Share',        val: fmt(inv?.totalCompanyShare || 0), rgb: [21, 128, 61] },
+    { label: 'Co. Share After Cost', val: fmt(invCoShareAfterCost), rgb: invCoShareAfterCost >= 0 ? [21, 128, 61] : [220, 38, 38] },
     { label: 'Owner Share',          val: fmt(inv?.vehicleOwnerShare || 0), rgb: [234, 88, 12] },
   ]
   const colW = subW / cols.length
@@ -1669,8 +1662,8 @@ function renderJobWithBreakdownBlock(doc, autoTable, {
     const matLine = [
       `Material Selling: ${fmt(inv.materialSellingAmt || 0)}`,
       `Actual Material Cost: ${fmt(inv.actualMaterialCost || 0)}`,
-      `Material Profit: ${fmt(inv.materialProfit || 0)}${inv.materialMarginPct !== null ? ` (${inv.materialMarginPct}%)` : ''}`,
-      `Co. Share After Cost: ${fmt(inv.netCompanyProfitAfterCost || 0)}`,
+      `Total Material Margin: ${fmt(inv.materialProfit || 0)}${inv.materialMarginPct !== null ? ` (${inv.materialMarginPct}%)` : ''}`,
+      `Gross Co. Share: ${fmt(inv.grossCompanyShare ?? inv.totalCompanyShare ?? 0)}`,
     ].join('    |    ')
     doc.text(matLine, indentLeft + 2.2, matY)
   }
@@ -1714,7 +1707,7 @@ export async function generateJobAccountPDF({ invoices = [], summary = {}, meta 
     { label: 'Total Job Amount',   value: fmt(summary.totalInv || 0),                  rgb: [37, 99, 235] },
     { label: 'Service Commission', value: fmt(summary.totalSvcComm || 0),              rgb: [22, 163, 74] },
     { label: 'Pipe Share',         value: fmt(summary.totalPipeShare || 0),            rgb: [2, 132, 199] },
-    { label: 'Company Share',      value: fmt(summary.totalCoShare || 0),              rgb: [21, 128, 61] },
+    { label: 'Co. Share After Cost', value: fmt(summary.totalCoShare || 0),             rgb: Number(summary.totalCoShare || 0) >= 0 ? [21, 128, 61] : [220, 38, 38] },
     { label: 'Owner Share',        value: fmt(summary.totalOwner || 0),                rgb: [234, 88, 12] },
   ], y, fontFamily)
 
@@ -1741,7 +1734,7 @@ export async function generateJobAccountPDF({ invoices = [], summary = {}, meta 
 
   autoTable(doc, {
     startY: y,
-    head: [['Grand Total Summary', 'Total Jobs', 'Total Job Amount', 'Service Commission', 'Pipe Share', 'Company Share', 'Owner Share']],
+    head: [['Grand Total Summary', 'Total Jobs', 'Total Job Amount', 'Service Commission', 'Pipe Share', 'Co. Share After Cost', 'Owner Share']],
     body: [[
       `${vehicleName || 'Vehicle'} (${periodLabel})`,
       String(summary.jobCount || invoices.length),
@@ -1837,7 +1830,7 @@ export async function generateFullAccountPDF({ fullAccounting = {}, meta = {} })
 
   y = drawPdfSummaryBoxes(doc, [
     { label: 'Total Job Revenue',    value: fmt(totals.totalJobRevenue || 0),   rgb: [37, 99, 235] },
-    { label: 'Company Share Earned', value: fmt(totals.totalCompanyShare || 0), rgb: [21, 128, 61] },
+    { label: 'Co. Share After Cost', value: fmt(totals.totalCompanyShare || 0), rgb: Number(totals.totalCompanyShare || 0) >= 0 ? [21, 128, 61] : [220, 38, 38] },
     { label: 'Total Fuel Expense',   value: fmt(totals.totalFuel || 0),         rgb: [220, 38, 38] },
     { label: 'Labour Expense',       value: fmt(totalLabour),                   rgb: [220, 38, 38] },
     { label: 'Other Expenses',       value: fmt(totalOtherOnly),                rgb: [220, 38, 38] },
@@ -1973,7 +1966,9 @@ export async function generateFullAccountPDF({ fullAccounting = {}, meta = {} })
           final_amount: row.jobAmount,
           serviceCommission: row.svcComm,
           pipeShare: row.pipeShare,
-          totalCompanyShare: row.coShare,
+          totalCompanyShare: row.grossCoShare ?? row.coShare,
+          netCompanyProfitAfterCost: row.coShare,
+          companyShareAfterCost: row.coShare,
           vehicleOwnerShare: row.ownerShare,
         },
         fullRow: row,
@@ -2000,7 +1995,7 @@ export async function generateFullAccountPDF({ fullAccounting = {}, meta = {} })
 
   autoTable(doc, {
     startY: y,
-    head: [['Grand Total', 'Entries', 'Job Revenue', 'Svc Comm', 'Pipe Share', 'Co. Share', 'Owner Share', 'Fuel Exp.', 'Labour Exp.', 'Other Exp.', hasOpeningBalance ? 'Closing Bal.' : 'Net Balance']],
+    head: [['Grand Total', 'Entries', 'Job Revenue', 'Svc Comm', 'Pipe Share', 'Co. Share After Cost', 'Owner Share', 'Fuel Exp.', 'Labour Exp.', 'Other Exp.', hasOpeningBalance ? 'Closing Bal.' : 'Net Balance']],
     body: [[
       `${vehicleName || 'Vehicle'}`,
       String(rows.length),

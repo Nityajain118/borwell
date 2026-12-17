@@ -2,7 +2,7 @@ import React, { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router-dom'
 import { vehiclesApi, driversApi } from '@/lib/api'
-import { formatCurrency } from '@/lib/format'
+import { formatCurrency, formatFeet } from '@/lib/format'
 import PageHeader from '@/components/PageHeader'
 import LoadingSpinner from '@/components/LoadingSpinner'
 import EmptyState from '@/components/EmptyState'
@@ -193,8 +193,9 @@ export default function VehiclesPage() {
                         </Link>
                       </div>
                     </div>
-                    <div className="grid grid-cols-3 gap-2 mt-4 text-center">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-4 text-center tabular-nums">
                       <div className="p-2 bg-muted/50 rounded"><p className="text-xs text-muted-foreground">{t('total_jobs_label', lang)}</p><p className="font-semibold">{v.total_jobs || 0}</p></div>
+                      <div className="p-2 bg-muted/50 rounded"><p className="text-xs text-muted-foreground">Total Feet</p><p className="font-semibold text-blue-600 dark:text-blue-400 text-xs sm:text-sm">{formatFeet(v.total_drilling_feet)}</p></div>
                       <div className="p-2 bg-muted/50 rounded"><p className="text-xs text-muted-foreground">{t('total_income', lang)}</p><p className="font-semibold text-green-600 text-xs">{formatCurrency(v.total_income)}</p></div>
                       <div className="p-2 bg-muted/50 rounded"><p className="text-xs text-muted-foreground">{t('total_fuel', lang)}</p><p className="font-semibold text-orange-600 text-xs">{formatCurrency(v.total_fuel_expense)}</p></div>
                     </div>

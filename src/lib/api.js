@@ -2,7 +2,15 @@ import { supabase } from './supabase'
 import { todayLocalISO } from './format'
 import { store, mockDrivers } from './mockData'
 import { isExcludedPipeType, isGodownLocation, validateNewPipeType, PREDEFINED_PIPE_TYPES, normalizePipeName } from './pipeInventory'
-import { buildInvoiceLineItemsFromJob, buildPersistedInvoiceLineItems, summarizeMaterialCosts } from './drilling'
+import {
+  buildInvoiceLineItemsFromJob,
+  buildPersistedInvoiceLineItems,
+  summarizeMaterialCosts,
+  resolveInvoiceLineItemsWithCostFallback,
+  sumCompletedDrillingFeet,
+  summarizeDrillingFeetByVehicle,
+} from './drilling'
+import { cleanVillageName, dedupeVillages, resolveCanonicalVillage } from './villages'
 
 // Set to true when DEMO_MODE is active (matches AuthContext)
 const DEMO_MODE = false
@@ -117,6 +125,119 @@ export const customersApi = {
   },
 }
 
+// ── Villages (Master Table + Live Fallback to Customers & Borewell Jobs) ────
+let _villagesTableAvailable = null
+
+export const villagesApi = {
+  /**
+   * Fetch all registered villages across the dedicated `villages` master table
+   * (if migrated) merged with existing `customers.village` and `borewell_jobs.village`.
+   * Deduplicated case-insensitively and sorted alphabetically.
+   */
+  getAll: async () => {
+    if (DEMO_MODE) {
+      return ok(dedupeVillages(store.customers, store.jobs))
+    }
+
+    const queries = [
+      supabase.from('customers').select('village').not('village', 'is', null),
+      supabase.from('borewell_jobs').select('village').not('village', 'is', null),
+    ]
+    if (_villagesTableAvailable !== false) {
+      queries.unshift(supabase.from('villages').select('name').order('name'))
+    }
+
+    const results = await Promise.all(queries)
+    let masterRows = []
+    let custRes, jobRes
+
+    if (_villagesTableAvailable !== false) {
+      const [masterRes, cRes, jRes] = results
+      custRes = cRes
+      jobRes = jRes
+      if (masterRes.error) {
+        if (isMissingTableError(masterRes.error, 'villages')) {
+          _villagesTableAvailable = false
+        }
+      } else {
+        _villagesTableAvailable = true
+        masterRows = masterRes.data || []
+      }
+    } else {
+      [custRes, jobRes] = results
+    }
+
+    const merged = dedupeVillages(
+      masterRows,
+      custRes?.data || [],
+      jobRes?.data || []
+    )
+    return ok(merged)
+  },
+
+  /**
+   * Ensure a village name is canonically registered without creating duplicates.
+   * Reuses any existing case-insensitive match; inserts into `villages` master
+   * table when available and handles concurrent duplicate conflicts safely.
+   * Never throws or blocks borewell/customer saves.
+   */
+  ensureRegistered: async (rawName, knownVillages = []) => {
+    const cleaned = cleanVillageName(rawName)
+    if (!cleaned) return { data: null, error: null }
+
+    const resolved = resolveCanonicalVillage(cleaned, knownVillages)
+    if (DEMO_MODE) return ok(resolved.name)
+    if (_villagesTableAvailable === false) return ok(resolved.name)
+
+    try {
+      const normalized = resolved.normalizedKey
+      const { data: existing, error: selErr } = await supabase
+        .from('villages')
+        .select('name')
+        .eq('normalized_name', normalized)
+        .maybeSingle()
+
+      if (selErr) {
+        if (isMissingTableError(selErr, 'villages')) {
+          _villagesTableAvailable = false
+        }
+        return ok(resolved.name)
+      }
+
+      _villagesTableAvailable = true
+      if (existing?.name) {
+        return ok(existing.name)
+      }
+
+      const { data: inserted, error: insErr } = await supabase
+        .from('villages')
+        .insert({ name: resolved.name, normalized_name: normalized })
+        .select('name')
+        .single()
+
+      if (insErr) {
+        // 23505 = concurrent insert of the exact same village by another user/device
+        if (insErr.code === '23505') {
+          const { data: raced } = await supabase
+            .from('villages')
+            .select('name')
+            .eq('normalized_name', normalized)
+            .maybeSingle()
+          return ok(raced?.name || resolved.name)
+        }
+        if (isMissingTableError(insErr, 'villages')) {
+          _villagesTableAvailable = false
+        }
+        return ok(resolved.name)
+      }
+
+      return ok(inserted?.name || resolved.name)
+    } catch {
+      return ok(resolved.name)
+    }
+  },
+}
+
 // ── Vehicles ───────────────────────────────────────────────
 export const vehiclesApi = {
   getAll: () => DEMO_MODE
@@ -127,13 +248,45 @@ export const vehiclesApi = {
     ? ok(store.vehicles.find(v => v.id === id) || null)
     : supabase.from('vehicles').select('*').eq('id', id).single(),
 
-  getSummary: () => DEMO_MODE
-    ? ok(store.getVehicleSummary())
-    : supabase.from('vw_vehicle_summary').select('*').order('name'),
+  getSummary: async () => {
+    if (DEMO_MODE) {
+      const { byVehicle } = summarizeDrillingFeetByVehicle(store.jobs)
+      return ok(store.getVehicleSummary().map(v => ({
+        ...v,
+        total_drilling_feet: byVehicle.get(v.id) || 0,
+      })))
+    }
+    const [summaryRes, jobsRes] = await Promise.all([
+      supabase.from('vw_vehicle_summary').select('*').order('name'),
+      supabase.from('borewell_jobs').select('id, vehicle_id, status, total_depth_ft, materials').not('vehicle_id', 'is', null),
+    ])
+    if (summaryRes.error) return summaryRes
+    const { byVehicle } = summarizeDrillingFeetByVehicle(jobsRes.data || [])
+    return ok((summaryRes.data || []).map(v => ({
+      ...v,
+      total_drilling_feet: byVehicle.get(v.id) || 0,
+    })))
+  },
 
-  getSummaryById: (id) => DEMO_MODE
-    ? ok(store.getVehicleSummary().find(v => v.id === id) || null)
-    : supabase.from('vw_vehicle_summary').select('*').eq('id', id).single(),
+  getSummaryById: async (id) => {
+    if (DEMO_MODE) {
+      const found = store.getVehicleSummary().find(v => v.id === id) || null
+      if (!found) return ok(null)
+      return ok({
+        ...found,
+        total_drilling_feet: sumCompletedDrillingFeet(store.jobs, { vehicleId: id }),
+      })
+    }
+    const [summaryRes, jobsRes] = await Promise.all([
+      supabase.from('vw_vehicle_summary').select('*').eq('id', id).single(),
+      supabase.from('borewell_jobs').select('id, vehicle_id, status, total_depth_ft, materials').eq('vehicle_id', id),
+    ])
+    if (summaryRes.error || !summaryRes.data) return summaryRes
+    return ok({
+      ...summaryRes.data,
+      total_drilling_feet: sumCompletedDrillingFeet(jobsRes.data || [], { vehicleId: id }),
+    })
+  },
 
   create: (data) => {
     const safe = pickAllowedFields(data, ['reg_number', 'name', 'make_model', 'year', 'notes', 'is_active'])
@@ -2072,11 +2225,26 @@ export const expensesApi = {
 // ── Dashboard ──────────────────────────────────────────────
 export const dashboardApi = {
   getSummary: async () => {
-    if (DEMO_MODE) return ok(store.getDashboardSummary())
+    if (DEMO_MODE) {
+      const base = store.getDashboardSummary()
+      return ok({
+        ...base,
+        totalDrillingFeet: sumCompletedDrillingFeet(store.jobs),
+        drillingJobs: (store.jobs || []).map(j => ({
+          id: j.id,
+          vehicle_id: j.vehicle_id,
+          status: j.status,
+          total_depth_ft: j.total_depth_ft,
+          job_date: j.job_date,
+          completion_date: j.completion_date,
+          materials: j.materials,
+        })),
+      })
+    }
     const [customers, vehicles, jobs, billing, payments, fuel, expenses] = await Promise.all([
       supabase.from('customers').select('id', { count: 'exact', head: true }).eq('is_active', true),
       supabase.from('vehicles').select('id', { count: 'exact', head: true }).eq('is_active', true),
-      supabase.from('borewell_jobs').select('id, status', { count: 'exact' }),
+      supabase.from('borewell_jobs').select('id, vehicle_id, status, total_depth_ft, job_date, completion_date, materials', { count: 'exact' }),
       supabase.from('invoices').select('final_amount, status'),
       supabase.from('payments').select('amount, payment_type'),
       supabase.from('fuel_entries').select('total_amount'),
@@ -2086,6 +2254,8 @@ export const dashboardApi = {
     // Only count non-advance payments toward totalPayments (advance is a liability until invoice is raised)
     const totalPayments = payments.data?.reduce((s, p) => s + Number(p.amount), 0) || 0
     const totalFuel     = fuel.data?.reduce((s, f) => s + Number(f.total_amount), 0) || 0
+    const drillingJobs  = jobs.data || []
+    const totalDrillingFeet = sumCompletedDrillingFeet(drillingJobs)
 
     // Categorise expenses from the expenses table
     let totalLaborExpense = 0
@@ -2106,11 +2276,13 @@ export const dashboardApi = {
       totalCustomers:      customers.count || 0,
       totalVehicles:       vehicles.count  || 0,
       totalJobs:           jobs.count      || 0,
-      pendingJobs:         jobs.data?.filter(j => j.status === 'pending').length || 0,
-      vehicleAssignedJobs: jobs.data?.filter(j => j.status === 'vehicle_assigned').length || 0,
-      dispatchedJobs:      jobs.data?.filter(j => j.status === 'dispatched').length || 0,
-      inProgressJobs:      jobs.data?.filter(j => j.status === 'in_progress').length || 0,
-      completedJobs:       jobs.data?.filter(j => j.status === 'completed').length || 0,
+      pendingJobs:         drillingJobs.filter(j => j.status === 'pending').length || 0,
+      vehicleAssignedJobs: drillingJobs.filter(j => j.status === 'vehicle_assigned').length || 0,
+      dispatchedJobs:      drillingJobs.filter(j => j.status === 'dispatched').length || 0,
+      inProgressJobs:      drillingJobs.filter(j => j.status === 'in_progress').length || 0,
+      completedJobs:       drillingJobs.filter(j => j.status === 'completed').length || 0,
+      totalDrillingFeet,
+      drillingJobs,
       totalBilling, totalPayments,
       totalOutstanding: Math.max(0, totalBilling - totalPayments),
       totalFuelExpense: totalFuel,
@@ -2157,7 +2329,7 @@ export const dashboardApi = {
         .order('name'),
       supabase
         .from('invoices')
-        .select('*, customers(name, village, mobile), vehicles(id, name, reg_number), borewell_jobs(job_number, location, job_date, vehicle_id, total_depth_ft, drilling_rate_mode, drilling_rate, drilling_amount, rate_slabs), invoice_charges(*)')
+        .select('*, customers(name, village, mobile), vehicles(id, name, reg_number), borewell_jobs(job_number, location, job_date, vehicle_id, total_depth_ft, drilling_rate_mode, drilling_rate, drilling_amount, rate_slabs, materials), invoice_charges(*)')
         .order('invoice_date', { ascending: false }),
       supabase
         .from('fuel_entries')
@@ -2201,9 +2373,23 @@ const _PIPE_KW = ['pvc', 'ms pipe', 'ms 8', 'ms 9', 'ms 6', 'pipe']
 const _isService = (n = '') => { const s = n.toLowerCase(); return _SVC_KW.some(k => s.includes(k)) }
 const _isPipe    = (n = '') => { const s = n.toLowerCase(); return _PIPE_KW.some(k => s.includes(k)) }
 
+/**
+ * Canonical reader for an invoice's Company Share After Cost.
+ * Reuses the single `calcCommission` deduction (never deducts material costs twice).
+ */
+export function getCompanyShareAfterCost(invoice) {
+  if (!invoice) return 0
+  if (invoice.companyShareAfterCost !== undefined && invoice.companyShareAfterCost !== null) {
+    return Number(invoice.companyShareAfterCost)
+  }
+  if (invoice.netCompanyProfitAfterCost !== undefined && invoice.netCompanyProfitAfterCost !== null) {
+    return Number(invoice.netCompanyProfitAfterCost)
+  }
+  return Number(invoice.totalCompanyShare || 0)
+}
+
 export function calcCommission(invoice) {
-  let lineItems = []
-  try { lineItems = invoice.line_items ? JSON.parse(invoice.line_items) : [] } catch {}
+  const lineItems = resolveInvoiceLineItemsWithCostFallback(invoice)
   const extraCharges = invoice.invoice_charges || []
 
   let serviceAmt = 0, pipeAmt = 0
@@ -2229,8 +2415,7 @@ export function calcCommission(invoice) {
   const totalCompanyShare = serviceCommission + pipeShare
   const vehicleOwnerShare = (serviceAmt + pipeAmt) - totalCompanyShare  // = serviceAmt * 0.90
 
-  // Informational custom material cost & profit margin (preserves 100% of existing
-  // Service Commission, Pipe Share, Company Share, and Vehicle Owner Share formulas)
+  // Canonical material cost & margin summary (actual material cost deducted ONCE)
   const matCosts = summarizeMaterialCosts(lineItems)
   const netCompanyProfitAfterCost = Number((totalCompanyShare - matCosts.actualMaterialCost).toFixed(2))
 
@@ -2240,6 +2425,7 @@ export function calcCommission(invoice) {
     serviceCommission,
     pipeShare,
     totalCompanyShare,
+    grossCompanyShare:         totalCompanyShare,
     vehicleOwnerShare,
     hasCustomMaterialCosts:    matCosts.hasCustomCosts,
     materialSellingAmt:        matCosts.materialSellingAmt,
@@ -2247,6 +2433,7 @@ export function calcCommission(invoice) {
     materialProfit:            matCosts.materialProfit,
     materialMarginPct:         matCosts.marginPct,
     netCompanyProfitAfterCost,
+    companyShareAfterCost:     netCompanyProfitAfterCost,
   }
 }
 
@@ -2255,7 +2442,7 @@ export const vehicleAccountingApi = {
     try {
       let q = supabase
         .from('invoices')
-        .select('*, customers(name, village, mobile), borewell_jobs(job_number, location, job_date, total_depth_ft, drilling_rate_mode, drilling_rate, drilling_amount, rate_slabs), invoice_charges(*), payments(amount)')
+        .select('*, customers(name, village, mobile), borewell_jobs(job_number, location, job_date, total_depth_ft, drilling_rate_mode, drilling_rate, drilling_amount, rate_slabs, materials), invoice_charges(*), payments(amount)')
         .eq('vehicle_id', vehicleId)
         .order('invoice_date', { ascending: false })
       if (filters.from) q = q.gte('invoice_date', filters.from)

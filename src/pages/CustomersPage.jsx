@@ -1,7 +1,8 @@
-import React, { useState, useMemo, useRef, useEffect } from 'react'
+import React, { useState, useMemo } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router-dom'
-import { customersApi, ledgerApi, billingApi, paymentsApi } from '@/lib/api'
+import { customersApi, ledgerApi, billingApi, paymentsApi, villagesApi } from '@/lib/api'
+import { dedupeVillages, resolveCanonicalVillage } from '@/lib/villages'
 import { buildLedger } from '@/lib/ledger'
 import { buildLedgerMessage, whatsappShare } from '@/lib/whatsapp'
 import { formatCurrency } from '@/lib/format'
@@ -9,6 +10,7 @@ import PageHeader from '@/components/PageHeader'
 import SearchInput from '@/components/SearchInput'
 import LoadingSpinner from '@/components/LoadingSpinner'
 import EmptyState from '@/components/EmptyState'
+import VillageAutocomplete from '@/components/VillageAutocomplete'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -21,69 +23,8 @@ import { toast } from 'sonner'
 import { useLang } from '@/contexts/LangContext'
 import { t } from '@/lib/i18n'
 
-// ─── Village Autocomplete Input ────────────────────────────
-function VillageAutocomplete({ value, onChange, villages, lang }) {
-  const [open, setOpen] = useState(false)
-  const [inputVal, setInputVal] = useState(value || '')
-  const ref = useRef(null)
-
-  // Sync external value changes
-  useEffect(() => { setInputVal(value || '') }, [value])
-
-  // Close on outside click
-  useEffect(() => {
-    function handleClick(e) {
-      if (ref.current && !ref.current.contains(e.target)) setOpen(false)
-    }
-    document.addEventListener('mousedown', handleClick)
-    return () => document.removeEventListener('mousedown', handleClick)
-  }, [])
-
-  const filtered = useMemo(() => {
-    if (!inputVal.trim()) return villages
-    return villages.filter(v => v.toLowerCase().includes(inputVal.toLowerCase()))
-  }, [inputVal, villages])
-
-  function handleInput(e) {
-    setInputVal(e.target.value)
-    onChange(e.target.value)
-    setOpen(true)
-  }
-
-  function handleSelect(v) {
-    setInputVal(v)
-    onChange(v)
-    setOpen(false)
-  }
-
-  return (
-    <div ref={ref} className="relative">
-      <Input
-        value={inputVal}
-        onChange={handleInput}
-        onFocus={() => setOpen(true)}
-        placeholder={lang === 'hi' ? 'गाँव या क्षेत्र' : lang === 'hl' ? 'Gaon ya Area' : 'Village or area'}
-        autoComplete="off"
-      />
-      {open && filtered.length > 0 && (
-        <ul className="absolute z-50 w-full mt-1 bg-background border border-border rounded-md shadow-lg max-h-48 overflow-y-auto">
-          {filtered.map(v => (
-            <li
-              key={v}
-              onMouseDown={() => handleSelect(v)}
-              className="px-3 py-2 text-sm cursor-pointer hover:bg-muted/50 capitalize"
-            >
-              {v}
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  )
-}
-
 // ─── Customer Form ─────────────────────────────────────────
-function CustomerForm({ customer, onSave, onCancel, loading, lang, villages }) {
+function CustomerForm({ customer, onSave, onCancel, loading, lang, villages, villagesLoading = false }) {
   const [form, setForm] = useState({
     name:       customer?.name       || '',
     mobile:     customer?.mobile     || '',
@@ -128,7 +69,8 @@ function CustomerForm({ customer, onSave, onCancel, loading, lang, villages }) {
             value={form.village}
             onChange={v => set('village', v)}
             villages={villages}
-            lang={lang}
+            isLoading={villagesLoading}
+            placeholder={lang === 'hi' ? 'गाँव या क्षेत्र' : lang === 'hl' ? 'Gaon ya Area' : 'Village or area'}
           />
         </div>
       </div>
@@ -160,11 +102,32 @@ export default function CustomersPage() {
     queryFn: () => customersApi.getSummary().then(r => r.data || []),
   })
 
+  const { data: fetchedVillages = [], isLoading: villagesLoading } = useQuery({
+    queryKey: ['villages-list'],
+    queryFn: () => villagesApi.getAll().then(r => r.data || []),
+    staleTime: 60_000,
+  })
+
+  // Canonical deduplicated villages for autocomplete (master + customers + jobs)
+  const autocompleteVillages = useMemo(
+    () => dedupeVillages(fetchedVillages, customers),
+    [fetchedVillages, customers]
+  )
+
   const createMutation = useMutation({
-    mutationFn: (data) => customersApi.create(data),
+    mutationFn: async (data) => {
+      const canonicalVillage = resolveCanonicalVillage(data.village, autocompleteVillages).name
+      const res = await customersApi.create({ ...data, village: canonicalVillage || null })
+      if (res?.error) throw new Error(res.error.message || 'Failed to add customer')
+      if (canonicalVillage) {
+        await villagesApi.ensureRegistered(canonicalVillage, autocompleteVillages)
+      }
+      return res
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['customers-summary'] })
       qc.invalidateQueries({ queryKey: ['customers-list'] })
+      qc.invalidateQueries({ queryKey: ['villages-list'] })
       qc.invalidateQueries({ queryKey: ['dashboard-summary'] })
       toast.success(t('customer_saved', lang))
       setShowForm(false)
@@ -173,10 +136,19 @@ export default function CustomersPage() {
   })
 
   const updateMutation = useMutation({
-    mutationFn: ({ id, data }) => customersApi.update(id, data),
+    mutationFn: async ({ id, data }) => {
+      const canonicalVillage = resolveCanonicalVillage(data.village, autocompleteVillages).name
+      const res = await customersApi.update(id, { ...data, village: canonicalVillage || null })
+      if (res?.error) throw new Error(res.error.message || 'Failed to update customer')
+      if (canonicalVillage) {
+        await villagesApi.ensureRegistered(canonicalVillage, autocompleteVillages)
+      }
+      return res
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['customers-summary'] })
       qc.invalidateQueries({ queryKey: ['customers-list'] })
+      qc.invalidateQueries({ queryKey: ['villages-list'] })
       qc.invalidateQueries({ queryKey: ['dashboard-summary'] })
       toast.success(t('updated_success', lang))
       setShowForm(false)
@@ -185,18 +157,15 @@ export default function CustomersPage() {
     onError: (e) => toast.error(e.message || 'Failed to update customer'),
   })
 
-  // Collect unique villages for filter + autocomplete
-  const villages = useMemo(() => {
-    const vs = [...new Set(customers.map(c => c.village).filter(Boolean))].sort()
-    return vs
-  }, [customers])
+  // Collect unique customer villages for list filter (case-insensitive deduped)
+  const villages = useMemo(() => dedupeVillages(customers), [customers])
 
   const filtered = useMemo(() => customers.filter(c => {
     const matchSearch =
       c.name?.toLowerCase().includes(search.toLowerCase()) ||
       c.mobile?.includes(search) ||
       c.village?.toLowerCase().includes(search.toLowerCase())
-    const matchVillage = villageFilter === 'all' || c.village === villageFilter
+    const matchVillage = villageFilter === 'all' || (c.village || '').trim().toLowerCase() === villageFilter.toLowerCase()
     return matchSearch && matchVillage
   }), [customers, search, villageFilter])
 
@@ -376,7 +345,8 @@ export default function CustomersPage() {
             onCancel={() => { setShowForm(false); setEditingCustomer(null) }}
             loading={createMutation.isPending || updateMutation.isPending}
             lang={lang}
-            villages={villages}
+            villages={autocompleteVillages}
+            villagesLoading={villagesLoading && autocompleteVillages.length === 0}
           />
         </DialogContent>
       </Dialog>

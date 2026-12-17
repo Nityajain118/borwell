@@ -102,7 +102,7 @@ export default function ReportsPage() {
         <Card><CardContent className="p-4">
           <p className="text-xs text-muted-foreground">Period Billing</p>
           <p className="text-xl font-bold text-blue-600 tabular-nums">{formatCurrency(totals.totalJobRevenue)}</p>
-          <p className="text-[11px] text-muted-foreground mt-0.5">Co. Share: {formatCurrency(totals.totalCompanyShare)}</p>
+          <p className="text-[11px] text-muted-foreground mt-0.5">Co. Share After Cost: {formatCurrency(totals.totalCompanyShare)}</p>
         </CardContent></Card>
         <Card><CardContent className="p-4">
           <p className="text-xs text-muted-foreground">Period Collected</p>
@@ -119,7 +119,7 @@ export default function ReportsPage() {
           <p className={`text-xl font-bold tabular-nums ${totals.netProfit >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
             {formatCurrency(totals.netProfit)}
           </p>
-          <p className="text-[11px] text-muted-foreground mt-0.5">Company Share − Expenses</p>
+          <p className="text-[11px] text-muted-foreground mt-0.5">Co. Share After Cost − Expenses</p>
         </CardContent></Card>
         <Card className="col-span-2 lg:col-span-1"><CardContent className="p-4">
           <p className="text-xs text-muted-foreground">Live Outstanding</p>
@@ -157,7 +157,7 @@ export default function ReportsPage() {
                     <YAxis tickFormatter={v => `₹${(v / 1000).toFixed(0)}k`} tick={{ fontSize: 11 }} />
                     <Tooltip formatter={v => formatCurrency(v)} />
                     <Bar dataKey="income" fill="#3b82f6" name="Job Revenue" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="companyShare" fill="#16a34a" name="Company Share" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="companyShare" fill="#16a34a" name="Co. Share After Cost" radius={[4, 4, 0, 0]} />
                     <Bar dataKey="fuel" fill="#f97316" name="Fuel" radius={[4, 4, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
@@ -196,7 +196,7 @@ export default function ReportsPage() {
                   <div className="grid grid-cols-2 md:grid-cols-5 gap-3 text-center tabular-nums">
                     <div className="p-3 bg-muted/30 rounded"><p className="text-xs text-muted-foreground">Jobs</p><p className="text-lg font-bold">{v.totalJobs}</p></div>
                     <div className="p-3 bg-blue-500/10 rounded"><p className="text-xs text-muted-foreground">Job Revenue</p><p className="text-lg font-bold text-blue-600 dark:text-blue-400">{formatCurrency(v.jobRevenue)}</p></div>
-                    <div className="p-3 bg-green-500/10 rounded"><p className="text-xs text-muted-foreground">Company Share</p><p className="text-lg font-bold text-green-600 dark:text-green-400">{formatCurrency(v.companyShare)}</p></div>
+                    <div className="p-3 bg-green-500/10 rounded"><p className="text-xs text-muted-foreground">Co. Share After Cost</p><p className={`text-lg font-bold ${v.companyShare >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>{formatCurrency(v.companyShare)}</p></div>
                     <div className="p-3 bg-orange-500/10 rounded"><p className="text-xs text-muted-foreground">Fuel ({v.fuelLitres} L)</p><p className="text-lg font-bold text-orange-600 dark:text-orange-400">{formatCurrency(v.fuelExpense)}</p></div>
                     <div className="p-3 bg-muted/40 rounded"><p className="text-xs text-muted-foreground">Net Profit</p><p className={`text-lg font-bold ${v.netProfit >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>{formatCurrency(v.netProfit)}</p></div>
                   </div>

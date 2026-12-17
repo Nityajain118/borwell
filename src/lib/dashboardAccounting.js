@@ -6,19 +6,19 @@
 //      one traditional chronological ledger and one Vehicle-wise Summary table.
 //
 //  Accounting Rules (matching existing Dashboard Overview & Vehicle Accounting):
-//    - Job Revenue (Billing)  = sum(invoice.final_amount)
-//    - Company Share (Income) = Service Commission (10%) + Pipe Share (100%)
-//    - Owner Share            = Vehicle Owner's 90% service share (NEVER company income)
-//    - Payments Received      = Actual customer payments recorded in `payments`
-//    - Outstanding            = max(0, cumulative billing - cumulative payments)
-//    - Expense Buckets        = Fuel (fuel_entries) + Labor & Wages + Other (expenses)
-//                               (income-marker rows excluded; zero double counting)
-//    - Net Profit             = Company Share - Fuel - Labor & Wages - Other Expenses
-//    - Running Balance        = Chronological (oldest -> newest) across full history,
-//                               with Opening Balance (B/F) for date-filtered views.
+//    - Job Revenue (Billing)          = sum(invoice.final_amount)
+//    - Co. Share After Cost (Income)  = Service Commission (10%) + Pipe Share (100%) - Actual Material Cost
+//    - Owner Share                    = Vehicle Owner's 90% service share (NEVER company income)
+//    - Payments Received              = Actual customer payments recorded in `payments`
+//    - Outstanding                    = max(0, cumulative billing - cumulative payments)
+//    - Expense Buckets                = Fuel (fuel_entries) + Labor & Wages + Other (expenses)
+//                                       (income-marker rows excluded; zero double counting)
+//    - Net Profit                     = Co. Share After Cost - Fuel - Labor & Wages - Other Expenses
+//    - Running Balance                = Chronological (oldest -> newest) across full history,
+//                                       with Opening Balance (B/F) for date-filtered views.
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { isIncomeMarkerExpense, isDeletedExpense } from './api'
+import { isIncomeMarkerExpense, isDeletedExpense, getCompanyShareAfterCost } from './api'
 import { detectFuelKind, stripFuelTypeTag } from './vehicleFullAccounting'
 
 function round2(n) {
@@ -63,11 +63,15 @@ function makeVehicleBucket(id, name, regNumber = null, isActive = true, isGenera
     isGeneral,
     txCount:       0,
     totalJobs:     0,
-    jobRevenue:    0,
-    serviceComm:   0,
-    pipeShare:     0,
-    companyShare:  0,
-    ownerShare:    0,
+    jobRevenue:         0,
+    serviceComm:        0,
+    pipeShare:          0,
+    companyShare:       0,
+    grossCompanyShare:  0,
+    actualMaterialCost: 0,
+    materialProfit:     0,
+    hasCustomMaterialCosts: false,
+    ownerShare:         0,
     fuelExpense:   0,
     fuelLitres:    0,
     fuelEntries:   0,
@@ -145,11 +149,14 @@ export function buildOverallAccounting(data = {}, options = {}) {
     const effectiveVehicleId = inv.vehicle_id || inv.borewell_jobs?.vehicle_id || null
     const veh = resolveVehicle(effectiveVehicleId, inv.vehicles)
 
-    const jobAmount  = Number(inv.final_amount      || 0)
-    const svcComm    = Number(inv.serviceCommission || 0)
-    const pipeShare  = Number(inv.pipeShare         || 0)
-    const coShare    = Number(inv.totalCompanyShare || 0)
-    const ownerShare = Number(inv.vehicleOwnerShare || 0)
+    const jobAmount          = Number(inv.final_amount      || 0)
+    const svcComm            = Number(inv.serviceCommission || 0)
+    const pipeShare          = Number(inv.pipeShare         || 0)
+    const grossCoShare       = Number(inv.grossCompanyShare ?? inv.totalCompanyShare ?? 0)
+    const actualMaterialCost = Number(inv.actualMaterialCost || 0)
+    const materialProfit     = Number(inv.materialProfit     || 0)
+    const coShare            = getCompanyShareAfterCost(inv)
+    const ownerShare         = Number(inv.vehicleOwnerShare || 0)
 
     dedupedInvoices.push({ id: inv.id, date: invDate, amount: jobAmount })
 
@@ -172,6 +179,10 @@ export function buildOverallAccounting(data = {}, options = {}) {
       svcComm,
       pipeShare,
       coShare,
+      grossCoShare,
+      actualMaterialCost,
+      materialProfit,
+      hasCustomMaterialCosts: Boolean(inv.hasCustomMaterialCosts),
       ownerShare,
       fuelExpense:    null,
       laborExpense:   null,
@@ -179,6 +190,7 @@ export function buildOverallAccounting(data = {}, options = {}) {
       delta:          coShare,
       fuelKind:       null,
       litres:         0,
+      invoice:        inv,
     })
   }
 
@@ -369,18 +381,22 @@ export function buildOverallAccounting(data = {}, options = {}) {
   }
 
   // Aggregate period totals, Fuel Accounting breakdown, and Vehicle-wise Summary in one pass
-  let jobCount           = 0
-  let totalJobRevenue    = 0
-  let totalServiceComm   = 0
-  let totalPipeShare     = 0
-  let totalCompanyShare  = 0
-  let totalOwnerShare    = 0
-  let totalFuel          = 0
-  let fuelEntryCount     = 0
-  let totalLaborExpenses = 0
-  let laborEntryCount    = 0
-  let totalOtherExpenses = 0
-  let otherEntryCount    = 0
+  let jobCount                = 0
+  let totalJobRevenue         = 0
+  let totalServiceComm        = 0
+  let totalPipeShare          = 0
+  let totalCompanyShare       = 0
+  let totalGrossCompanyShare  = 0
+  let totalActualMaterialCost = 0
+  let totalMaterialProfit     = 0
+  let hasCustomMaterialCosts  = false
+  let totalOwnerShare         = 0
+  let totalFuel               = 0
+  let fuelEntryCount          = 0
+  let totalLaborExpenses      = 0
+  let laborEntryCount         = 0
+  let totalOtherExpenses      = 0
+  let otherEntryCount         = 0
 
   const fuelBreakdown = {
     diesel:      { entries: 0, litres: 0, amount: 0 },
@@ -394,18 +410,29 @@ export function buildOverallAccounting(data = {}, options = {}) {
 
     if (r.sourceType === 'job') {
       jobCount++
-      totalJobRevenue   += r.jobAmount
-      totalServiceComm  += r.svcComm
-      totalPipeShare    += r.pipeShare
-      totalCompanyShare += r.coShare
-      totalOwnerShare   += r.ownerShare
+      totalJobRevenue        += r.jobAmount
+      totalServiceComm       += r.svcComm
+      totalPipeShare         += r.pipeShare
+      totalCompanyShare      += r.coShare
+      totalGrossCompanyShare += Number(r.grossCoShare ?? r.coShare ?? 0)
+      totalOwnerShare        += r.ownerShare
 
       vb.totalJobs++
-      vb.jobRevenue   += r.jobAmount
-      vb.serviceComm  += r.svcComm
-      vb.pipeShare    += r.pipeShare
-      vb.companyShare += r.coShare
-      vb.ownerShare   += r.ownerShare
+      vb.jobRevenue        += r.jobAmount
+      vb.serviceComm       += r.svcComm
+      vb.pipeShare         += r.pipeShare
+      vb.companyShare      += r.coShare
+      vb.grossCompanyShare += Number(r.grossCoShare ?? r.coShare ?? 0)
+      vb.ownerShare        += r.ownerShare
+
+      if (r.hasCustomMaterialCosts) {
+        hasCustomMaterialCosts = true
+        totalActualMaterialCost += Number(r.actualMaterialCost || 0)
+        totalMaterialProfit     += Number(r.materialProfit || 0)
+        vb.hasCustomMaterialCosts = true
+        vb.actualMaterialCost    += Number(r.actualMaterialCost || 0)
+        vb.materialProfit        += Number(r.materialProfit || 0)
+      }
     } else if (r.sourceType === 'fuel') {
       totalFuel += r.fuelExpense
       fuelEntryCount++
@@ -435,20 +462,27 @@ export function buildOverallAccounting(data = {}, options = {}) {
     const jobRevenue    = round2(b.jobRevenue)
     const serviceComm   = round2(b.serviceComm)
     const pipeShare     = round2(b.pipeShare)
-    const companyShare  = round2(b.companyShare)
-    const ownerShare    = round2(b.ownerShare)
-    const fuelExpense   = round2(b.fuelExpense)
-    const fuelLitres    = round2(b.fuelLitres)
-    const laborExpense  = round2(b.laborExpense)
-    const otherExpense  = round2(b.otherExpense)
-    const totalExpenses = round2(fuelExpense + laborExpense + otherExpense)
-    const netProfit     = round2(companyShare - totalExpenses)
+    const companyShare       = round2(b.companyShare)
+    const grossCompanyShare  = round2(b.grossCompanyShare)
+    const actualMaterialCost = round2(b.actualMaterialCost)
+    const materialProfit     = round2(b.materialProfit)
+    const ownerShare         = round2(b.ownerShare)
+    const fuelExpense        = round2(b.fuelExpense)
+    const fuelLitres         = round2(b.fuelLitres)
+    const laborExpense       = round2(b.laborExpense)
+    const otherExpense       = round2(b.otherExpense)
+    const totalExpenses      = round2(fuelExpense + laborExpense + otherExpense)
+    const netProfit          = round2(companyShare - totalExpenses)
     return {
       ...b,
       jobRevenue,
       serviceComm,
       pipeShare,
       companyShare,
+      companyShareAfterCost: companyShare,
+      grossCompanyShare,
+      actualMaterialCost,
+      materialProfit,
       ownerShare,
       fuelExpense,
       fuelLitres,
@@ -520,35 +554,43 @@ export function buildOverallAccounting(data = {}, options = {}) {
 
   const totals = {
     jobCount,
-    totalJobRevenue:       round2(totalJobRevenue),
-    totalServiceComm:      round2(totalServiceComm),
-    totalPipeShare:        round2(totalPipeShare),
-    totalCompanyShare:     round2(totalCompanyShare),
-    totalOwnerShare:       round2(totalOwnerShare),
-    totalPaymentsReceived: round2(totalPaymentsReceived),
+    totalJobRevenue:            round2(totalJobRevenue),
+    totalServiceComm:           round2(totalServiceComm),
+    totalPipeShare:             round2(totalPipeShare),
+    totalCompanyShare:          round2(totalCompanyShare),
+    totalCompanyShareAfterCost: round2(totalCompanyShare),
+    totalGrossCompanyShare:     round2(totalGrossCompanyShare),
+    totalActualMaterialCost:    round2(totalActualMaterialCost),
+    totalMaterialProfit:        round2(totalMaterialProfit),
+    hasCustomMaterialCosts,
+    totalOwnerShare:            round2(totalOwnerShare),
+    totalPaymentsReceived:      round2(totalPaymentsReceived),
     paymentCount,
     outstandingAmount,
-    totalFuel:             round2(totalFuel),
+    totalFuel:                  round2(totalFuel),
     fuelEntryCount,
     totalLitres,
-    totalLaborExpenses:    round2(totalLaborExpenses),
+    totalLaborExpenses:         round2(totalLaborExpenses),
     laborEntryCount,
-    totalOtherExpenses:    round2(totalOtherExpenses),
+    totalOtherExpenses:         round2(totalOtherExpenses),
     otherEntryCount,
     totalExpenses,
-    netProfit:             periodNetProfit,
+    netProfit:                  periodNetProfit,
     closingBalance,
   }
 
   const grandTotal = {
-    totalJobs:     totals.jobCount,
-    jobRevenue:    totals.totalJobRevenue,
-    companyShare:  totals.totalCompanyShare,
-    fuelExpense:   totals.totalFuel,
-    laborExpense:  totals.totalLaborExpenses,
-    otherExpense:  totals.totalOtherExpenses,
-    totalExpenses: totals.totalExpenses,
-    netProfit:     totals.netProfit,
+    totalJobs:          totals.jobCount,
+    jobRevenue:         totals.totalJobRevenue,
+    companyShare:       totals.totalCompanyShare,
+    grossCompanyShare:  totals.totalGrossCompanyShare,
+    actualMaterialCost: totals.totalActualMaterialCost,
+    materialProfit:     totals.totalMaterialProfit,
+    fuelExpense:        totals.totalFuel,
+    laborExpense:       totals.totalLaborExpenses,
+    otherExpense:       totals.totalOtherExpenses,
+    totalExpenses:      totals.totalExpenses,
+    netProfit:          totals.netProfit,
   }
 
   // Apply display sort order WITHOUT altering any chronological running balance

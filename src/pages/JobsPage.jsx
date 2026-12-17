@@ -1,8 +1,10 @@
 import React, { useState, useMemo } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { jobsApi, customersApi, vehiclesApi, driversApi } from '@/lib/api'
+import { jobsApi, customersApi, vehiclesApi, driversApi, villagesApi } from '@/lib/api'
+import { dedupeVillages, resolveCanonicalVillage } from '@/lib/villages'
 import { formatDate, formatDepth, formatCurrency, todayLocalISO } from '@/lib/format'
+import VillageAutocomplete from '@/components/VillageAutocomplete'
 import JobMeasurementsEditor, {
   createInitialMeasurements,
   computeMeasurementTotals,
@@ -42,7 +44,7 @@ const STATUS_OPTIONS = [
 const COMPLETED_STATUSES = ['completed', 'invoice_generated', 'partially_paid', 'fully_paid']
 
 // ─── Add New Borewell Form ────────────────────────────────────
-function AddBoewellForm({ onSave, onCancel, loading, customers, vehicles, drivers }) {
+function AddBoewellForm({ onSave, onCancel, loading, customers, vehicles, drivers, villages = [], villagesLoading = false }) {
   const today = todayLocalISO()
 
   const [form, setForm] = useState({
@@ -271,7 +273,13 @@ function AddBoewellForm({ onSave, onCancel, loading, customers, vehicles, driver
               </div>
               <div className="space-y-1">
                 <Label className="text-xs">Village / Area</Label>
-                <Input value={form.customer_village} onChange={e => set('customer_village', e.target.value)} placeholder="Village or area" />
+                <VillageAutocomplete
+                  value={form.customer_village}
+                  onChange={v => set('customer_village', v)}
+                  villages={villages}
+                  isLoading={villagesLoading}
+                  placeholder="Village or area"
+                />
               </div>
               <div className="space-y-1">
                 <Label className="text-xs">Notes</Label>
@@ -300,7 +308,13 @@ function AddBoewellForm({ onSave, onCancel, loading, customers, vehicles, driver
         </div>
         <div className="space-y-1">
           <Label>Site Village</Label>
-          <Input value={form.village} onChange={e => set('village', e.target.value)} placeholder="Village where drilling will happen" />
+          <VillageAutocomplete
+            value={form.village}
+            onChange={v => set('village', v)}
+            villages={villages}
+            isLoading={villagesLoading}
+            placeholder="Village where drilling will happen"
+          />
         </div>
         <div className="space-y-1">
           <Label>Vehicle <span className="text-muted-foreground text-xs">(Optional — assign later)</span></Label>
@@ -382,9 +396,25 @@ export default function JobsPage() {
   const { data: customers = [] } = useQuery({ queryKey: ['customers-list'], queryFn: () => customersApi.getAll().then(r => r.data || []) })
   const { data: vehicles  = [] } = useQuery({ queryKey: ['vehicles-list'],  queryFn: () => vehiclesApi.getAll().then(r => r.data || []) })
   const { data: drivers   = [] } = useQuery({ queryKey: ['drivers-list'],   queryFn: () => driversApi.getAll().then(r => r.data || []) })
+  const { data: fetchedVillages = [], isLoading: villagesLoading } = useQuery({
+    queryKey: ['villages-list'],
+    queryFn: () => villagesApi.getAll().then(r => r.data || []),
+    staleTime: 60_000,
+  })
+
+  // Canonical, case-insensitive deduplicated list of registered villages
+  const registeredVillages = useMemo(
+    () => dedupeVillages(fetchedVillages, customers, jobs),
+    [fetchedVillages, customers, jobs]
+  )
 
   const createJob = useMutation({
     mutationFn: async (data) => {
+      const canonicalCustomerVillage = data.is_new_customer
+        ? resolveCanonicalVillage(data.customer_village, registeredVillages).name
+        : ''
+      const canonicalSiteVillage = resolveCanonicalVillage(data.village, registeredVillages).name
+
       let customerId = data.customer_id
       // If new customer, create them first
       if (data.is_new_customer) {
@@ -392,20 +422,20 @@ export default function JobsPage() {
           name:       data.customer_name,
           mobile:     data.customer_mobile,
           alt_mobile: data.customer_alt_mobile,
-          village:    data.customer_village,
+          village:    canonicalCustomerVillage || null,
           notes:      data.customer_notes,
         })
         if (res.error) throw new Error(res.error.message)
         customerId = res.data.id
       }
       // Create the job (including optional completion measurements when status is Completed)
-      return jobsApi.create({
+      const jobRes = await jobsApi.create({
         customer_id:         customerId,
         vehicle_id:          data.vehicle_id  || null,
         driver_id:           data.driver_id   || null,
         job_date:            data.job_date,
         location:            data.location,
-        village:             data.village,
+        village:             canonicalSiteVillage || null,
         status:              data.status || 'pending',
         notes:               data.notes,
         total_depth_ft:      data.total_depth_ft      ?? null,
@@ -420,14 +450,26 @@ export default function JobsPage() {
         materials:           data.materials           ?? null,
         discount:            data.discount            ?? 0,
       })
+
+      // Auto-register any newly entered village(s) into the villages master table (deduped, non-blocking)
+      const villagesToRegister = dedupeVillages([canonicalCustomerVillage, canonicalSiteVillage])
+      if (villagesToRegister.length > 0) {
+        await Promise.allSettled(
+          villagesToRegister.map(v => villagesApi.ensureRegistered(v, registeredVillages))
+        )
+      }
+
+      return jobRes
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['jobs'] })
       qc.invalidateQueries({ queryKey: ['jobs-all'] })
       qc.invalidateQueries({ queryKey: ['vehicle-jobs'] })
+      qc.invalidateQueries({ queryKey: ['vehicle-summary'] })
       qc.invalidateQueries({ queryKey: ['vehicles-summary'] })
       qc.invalidateQueries({ queryKey: ['customers-summary'] })
       qc.invalidateQueries({ queryKey: ['customers-list'] })
+      qc.invalidateQueries({ queryKey: ['villages-list'] })
       qc.invalidateQueries({ queryKey: ['dashboard-summary'] })
       qc.invalidateQueries({ queryKey: ['dashboard-recent-jobs'] })
       toast.success(lang === 'hi' ? 'बोरवेल बुकिंग बन गई' : lang === 'hl' ? 'Borewell booking ban gayi' : 'Borewell booking created successfully')
@@ -498,7 +540,7 @@ export default function JobsPage() {
       )}
 
       <Dialog open={showForm} onOpenChange={setShowForm}>
-        <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
+        <DialogContent className="w-[96vw] max-w-[96vw] sm:max-w-4xl lg:max-w-5xl xl:max-w-6xl max-h-[90vh] px-0">
           <DialogHeader><DialogTitle>{t('add_borewell', lang)}</DialogTitle></DialogHeader>
           <AddBoewellForm
             onSave={d => createJob.mutate(d)}
@@ -507,6 +549,8 @@ export default function JobsPage() {
             customers={customers}
             vehicles={vehicles}
             drivers={drivers}
+            villages={registeredVillages}
+            villagesLoading={villagesLoading && registeredVillages.length === 0}
           />
         </DialogContent>
       </Dialog>

@@ -275,7 +275,7 @@ function CreateInvoiceForm({ onSave, onCancel, loading, customers, vehicles, job
 
         {lineItems.length > 0 && (
           <div className="border rounded-lg overflow-x-auto mb-2">
-            <table className="w-full text-sm min-w-[580px]">
+            <table className="w-full text-sm min-w-[740px]">
               <thead className="bg-muted/50">
                 <tr>
                   <th className="p-2 text-left font-medium">Item</th>
@@ -283,7 +283,8 @@ function CreateInvoiceForm({ onSave, onCancel, loading, customers, vehicles, job
                   <th className="p-2 text-left font-medium w-16">Unit</th>
                   <th className="p-2 text-right font-medium w-24">Selling (₹)</th>
                   <th className="p-2 text-right font-medium text-amber-600 dark:text-amber-400 w-28">My Cost Rate (₹)</th>
-                  <th className="p-2 text-right font-medium min-w-[110px]">Amount (₹)</th>
+                  <th className="p-2 text-right font-medium text-emerald-700 dark:text-emerald-400 min-w-[130px]">My Margin (₹)</th>
+                  <th className="p-2 text-right font-medium min-w-[115px]">Amount (₹)</th>
                   <th className="w-8"></th>
                 </tr>
               </thead>
@@ -291,6 +292,8 @@ function CreateInvoiceForm({ onSave, onCancel, loading, customers, vehicles, job
                 {lineItems.map((it, idx) => {
                   const isDrilling = /^drill|^depth/i.test(String(it.name || '').trim())
                   const matCalc = isDrilling ? null : calcMaterialItemCostProfit(it)
+                  const unitSuffix = it.unit ? `/${it.unit}` : ''
+                  const isLoss = !isDrilling && matCalc?.hasCostRate && Number(matCalc.marginPerUnit) < 0
                   return (
                     <tr key={idx} className="border-t">
                       <td className="p-1 pr-2">
@@ -320,11 +323,27 @@ function CreateInvoiceForm({ onSave, onCancel, loading, customers, vehicles, job
                           />
                         )}
                       </td>
-                      <td className="p-1 pr-2 text-right font-medium">
-                        <div>₹{lineAmt(it).toFixed(2)}</div>
+                      <td className="p-1 pr-2 text-right tabular-nums">
+                        {isDrilling || !matCalc?.hasCostRate ? (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        ) : (
+                          <div>
+                            <div className={`text-xs font-semibold leading-tight ${isLoss ? 'text-red-500' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                              {formatCurrency(matCalc.marginPerUnit)}{unitSuffix}{isLoss ? ' (Loss)' : ''}
+                            </div>
+                            {matCalc.hasCustomCost && (
+                              <div className={`text-[10px] leading-tight ${Number(matCalc.totalMargin) >= 0 ? 'text-emerald-600/90 dark:text-emerald-400/90' : 'text-red-500'}`}>
+                                Total: {formatCurrency(matCalc.totalMargin)}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="p-1 pr-2 text-right font-medium tabular-nums">
+                        <div>{formatCurrency(lineAmt(it))}</div>
                         {matCalc?.hasCustomCost && (
-                          <div className={`text-[10px] leading-tight ${matCalc.profit >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
-                            Profit ₹{matCalc.profit.toFixed(2)} ({matCalc.marginPct}%)
+                          <div className="text-[10px] leading-tight text-amber-600 dark:text-amber-400">
+                            Cost: {formatCurrency(matCalc.actualCost)}
                           </div>
                         )}
                       </td>
@@ -651,7 +670,7 @@ export default function BillingPage() {
       )}
 
       <Dialog open={showForm} onOpenChange={setShowForm}>
-        <DialogContent className="max-w-3xl">
+        <DialogContent className="w-[96vw] max-w-[96vw] sm:max-w-4xl lg:max-w-5xl xl:max-w-6xl max-h-[90vh] px-0">
           <DialogHeader><DialogTitle>{t('create_invoice', lang)}</DialogTitle></DialogHeader>
           <div className="max-h-[78vh] overflow-y-auto pr-1">
             <CreateInvoiceForm

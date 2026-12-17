@@ -43,6 +43,8 @@ export function normalizeLineItems(savedItems) {
   const withCost = savedItems.map(it => ({
     ...it,
     cost_rate: it?.cost_rate !== undefined && it?.cost_rate !== null && it?.cost_rate !== '' ? String(it.cost_rate) : '',
+    // Clear persisted amount on non-depth rows so live qty × sellingRate always drives calculations
+    amount: isDepthRow(it) ? (it?.amount ?? '') : '',
   }))
   const depthIdx = withCost.findIndex(it => isDepthRow(it))
   if (depthIdx === -1) {
@@ -231,7 +233,12 @@ export default function JobMeasurementsEditor({
   }
 
   function updateItem(idx, key, val) {
-    setField('lineItems', (m.lineItems || []).map((item, i) => (i === idx ? { ...item, [key]: val } : item)))
+    setField('lineItems', (m.lineItems || []).map((item, i) => {
+      if (i !== idx) return item
+      const next = { ...item, [key]: val }
+      if (key === 'qty' || key === 'rate') next.amount = ''
+      return next
+    }))
   }
   function addItem() {
     setField('lineItems', [...(m.lineItems || []), { name: '', qty: '', unit: '', rate: '', cost_rate: '' }])
@@ -396,57 +403,62 @@ export default function JobMeasurementsEditor({
       <TabsContent value="materials" className="space-y-4 px-1">
         <div className="rounded-md bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 px-3 py-2 text-xs text-blue-700 dark:text-blue-300">
           💡 <strong>Depth</strong> is auto-calculated from Rate &amp; Charges tab ({m.rateMode === 'slabs' ? 'Multiple Slabs' : m.rateMode === 'manual' ? 'Manual Amount' : 'Single Rate'}).
-          Enter customer selling rates below, and optionally enter <strong>My Cost Rate (₹)</strong> to track actual material cost &amp; profit margin (leave blank for default 100% calculation).
+          Enter customer selling rates below, and optionally enter <strong>My Cost Rate (₹)</strong> to auto-calculate <strong>My Margin (₹)</strong> and actual material cost (leave blank for default 100% calculation; enter 0 for zero-cost items).
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm min-w-[620px]">
-            <thead>
+
+        {/* Desktop / Tablet Table (no horizontal scroll on desktop) */}
+        <div className="hidden md:block overflow-x-auto rounded-lg border bg-card">
+          <table className="w-full text-sm border-collapse">
+            <thead className="bg-muted/40">
               <tr className="border-b">
-                <th className="text-left pb-2 font-medium text-muted-foreground">{t('item_name', lang)}</th>
-                <th className="text-left pb-2 font-medium text-muted-foreground w-20">{t('qty_ft', lang)}</th>
-                <th className="text-left pb-2 font-medium text-muted-foreground w-16">{t('unit', lang)}</th>
-                <th className="text-left pb-2 font-medium text-muted-foreground w-24">Selling Rate (₹)</th>
-                <th className="text-left pb-2 font-medium text-amber-600 dark:text-amber-400 w-28">My Cost Rate (₹)</th>
-                <th className="text-right pb-2 font-medium text-muted-foreground min-w-[125px]">Customer Amt (₹)</th>
-                <th className="w-7"></th>
+                <th className="text-left px-2.5 py-2 font-medium text-muted-foreground min-w-[145px]">{t('item_name', lang)}</th>
+                <th className="text-left px-2 py-2 font-medium text-muted-foreground w-[84px]">{t('qty_ft', lang)}</th>
+                <th className="text-left px-2 py-2 font-medium text-muted-foreground w-[70px]">{t('unit', lang)}</th>
+                <th className="text-left px-2 py-2 font-medium text-muted-foreground w-[112px]">Selling Rate (₹)</th>
+                <th className="text-left px-2 py-2 font-medium text-amber-600 dark:text-amber-400 w-[116px]">My Cost Rate (₹)</th>
+                <th className="text-right px-2.5 py-2 font-medium text-emerald-700 dark:text-emerald-400 min-w-[140px]">My Margin (₹)</th>
+                <th className="text-right px-2.5 py-2 font-medium text-muted-foreground min-w-[130px]">Customer Amt (₹)</th>
+                <th className="w-9 px-1"></th>
               </tr>
             </thead>
-            <tbody className="space-y-1">
+            <tbody>
               {(m.lineItems || []).map((item, idx) => {
                 const isDepth = isDepthRow(item)
                 const matCalc = isDepth ? null : calcMaterialItemCostProfit(item)
                 const amt = isDepth ? drillingAmount : matCalc.customerAmount
+                const unitSuffix = item.unit ? `/${item.unit}` : ''
+                const isLoss = !isDepth && matCalc?.hasCostRate && Number(matCalc.marginPerUnit) < 0
                 return (
-                  <tr key={idx} className={`border-b border-muted/50 ${isDepth ? 'bg-blue-50/50 dark:bg-blue-900/10' : ''}`}>
-                    <td className="py-1 pr-2">
+                  <tr key={idx} className={`border-b last:border-b-0 border-muted/60 ${isDepth ? 'bg-blue-50/50 dark:bg-blue-900/10' : ''}`}>
+                    <td className="py-1.5 px-2.5">
                       {isDepth
-                        ? <span className="text-sm font-semibold pl-2 text-blue-700 dark:text-blue-400 flex items-center gap-1">
+                        ? <span className="text-sm font-semibold text-blue-700 dark:text-blue-400 flex items-center gap-1">
                             Depth <span className="text-xs font-normal text-blue-500">(auto)</span>
                           </span>
                         : <Input value={item.name} onChange={e => updateItem(idx, 'name', e.target.value)} placeholder="Item name" className="h-8" />
                       }
                     </td>
-                    <td className="py-1 pr-2">
+                    <td className="py-1.5 px-2">
                       {isDepth
-                        ? <span className="text-sm pl-2 text-muted-foreground">{m.totalDepth || '—'}</span>
+                        ? <span className="text-sm pl-1 text-muted-foreground">{m.totalDepth || '—'}</span>
                         : <Input type="number" step="0.01" value={item.qty} onChange={e => updateItem(idx, 'qty', e.target.value)} placeholder="0" className="h-8" />
                       }
                     </td>
-                    <td className="py-1 pr-2">
+                    <td className="py-1.5 px-2">
                       {isDepth
-                        ? <span className="text-sm pl-2 text-muted-foreground">ft</span>
+                        ? <span className="text-sm pl-1 text-muted-foreground">ft</span>
                         : <Input value={item.unit} onChange={e => updateItem(idx, 'unit', e.target.value)} placeholder="ft" className="h-8" />
                       }
                     </td>
-                    <td className="py-1 pr-2">
+                    <td className="py-1.5 px-2">
                       {isDepth
-                        ? <span className="text-xs pl-2 text-blue-500 italic">↑ Rate &amp; Charges</span>
+                        ? <span className="text-xs text-blue-500 italic">↑ Rate &amp; Charges</span>
                         : <Input type="number" step="0.01" value={item.rate} onChange={e => updateItem(idx, 'rate', e.target.value)} placeholder="0" className="h-8" />
                       }
                     </td>
-                    <td className="py-1 pr-2">
+                    <td className="py-1.5 px-2">
                       {isDepth
-                        ? <span className="text-xs pl-2 text-muted-foreground">—</span>
+                        ? <span className="text-xs pl-1 text-muted-foreground">—</span>
                         : <Input
                             type="number"
                             min="0"
@@ -458,19 +470,45 @@ export default function JobMeasurementsEditor({
                           />
                       }
                     </td>
-                    <td className="py-1 pr-2 text-right">
-                      <div className={`font-medium tabular-nums ${isDepth ? 'text-blue-700 dark:text-blue-400' : ''}`}>
-                        ₹{amt.toFixed(2)}
-                      </div>
-                      {!isDepth && matCalc?.hasCustomCost && (
-                        <div className={`text-[10.5px] leading-tight tabular-nums mt-0.5 ${matCalc.profit >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
-                          Cost ₹{matCalc.actualCost.toFixed(2)} · Profit ₹{matCalc.profit.toFixed(2)} ({matCalc.marginPct}%)
+                    <td className="py-1.5 px-2.5 text-right tabular-nums">
+                      {isDepth || !matCalc?.hasCostRate ? (
+                        <span className="text-xs text-muted-foreground">—</span>
+                      ) : (
+                        <div className="inline-flex flex-col items-end rounded-md bg-muted/40 px-2 py-1 border border-border/50 min-w-[118px]">
+                          <span className={`text-xs font-semibold leading-tight ${isLoss ? 'text-red-500' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                            {formatCurrency(matCalc.marginPerUnit)}{unitSuffix}
+                            {isLoss && <span className="ml-1 text-[10px] font-bold uppercase">(Loss)</span>}
+                          </span>
+                          {matCalc.hasCustomCost ? (
+                            <span className={`text-[10.5px] leading-tight mt-0.5 font-medium ${Number(matCalc.totalMargin) >= 0 ? 'text-emerald-600/90 dark:text-emerald-400/90' : 'text-red-500'}`}>
+                              Total: {formatCurrency(matCalc.totalMargin)}
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-muted-foreground leading-tight mt-0.5">
+                              Enter qty for total
+                            </span>
+                          )}
                         </div>
                       )}
                     </td>
-                    <td className="py-1 text-center">
+                    <td className="py-1.5 px-2.5 text-right">
+                      <div className={`font-medium tabular-nums ${isDepth ? 'text-blue-700 dark:text-blue-400' : ''}`}>
+                        {formatCurrency(amt)}
+                      </div>
+                      {!isDepth && matCalc?.hasCustomCost && (
+                        <div className="text-[10.5px] leading-tight tabular-nums mt-0.5 text-muted-foreground">
+                          Cost: <span className="text-amber-600 dark:text-amber-400 font-medium">{formatCurrency(matCalc.actualCost)}</span>
+                          {matCalc.marginPct !== null && (
+                            <span className={`ml-1 font-medium ${matCalc.marginPct >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-500'}`}>
+                              ({matCalc.marginPct}%)
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-1.5 px-1 text-center">
                       {!isDepth && (
-                        <button type="button" onClick={() => removeItem(idx)} className="text-red-400 hover:text-red-600">
+                        <button type="button" onClick={() => removeItem(idx)} className="text-red-400 hover:text-red-600 p-1" aria-label={`Remove ${item.name || 'material row'}`}>
                           <Trash2 className="h-4 w-4" />
                         </button>
                       )}
@@ -480,6 +518,99 @@ export default function JobMeasurementsEditor({
               })}
             </tbody>
           </table>
+        </div>
+
+        {/* Mobile Vertical Cards (clean vertical scroll, zero horizontal clipping) */}
+        <div className="md:hidden space-y-2.5">
+          {(m.lineItems || []).map((item, idx) => {
+            const isDepth = isDepthRow(item)
+            const matCalc = isDepth ? null : calcMaterialItemCostProfit(item)
+            const amt = isDepth ? drillingAmount : matCalc.customerAmount
+            const unitSuffix = item.unit ? `/${item.unit}` : ''
+            const isLoss = !isDepth && matCalc?.hasCostRate && Number(matCalc.marginPerUnit) < 0
+
+            if (isDepth) {
+              return (
+                <div key={idx} className="rounded-lg border border-blue-200 dark:border-blue-900 bg-blue-50/60 dark:bg-blue-950/30 p-3 flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-semibold text-blue-700 dark:text-blue-400">
+                      Depth <span className="text-xs font-normal text-blue-500">(auto from Rate &amp; Charges)</span>
+                    </p>
+                    <p className="text-xs text-muted-foreground mt-0.5">{m.totalDepth ? `${m.totalDepth} ft` : 'Depth not entered yet'}</p>
+                  </div>
+                  <p className="font-bold text-blue-700 dark:text-blue-400 tabular-nums">{formatCurrency(amt)}</p>
+                </div>
+              )
+            }
+
+            return (
+              <div key={idx} className="rounded-lg border bg-card p-3 space-y-2.5">
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 min-w-0">
+                    <Label className="text-[11px] text-muted-foreground">{t('item_name', lang)}</Label>
+                    <Input value={item.name} onChange={e => updateItem(idx, 'name', e.target.value)} placeholder="Item name" className="h-8 mt-0.5" />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => removeItem(idx)}
+                    className="text-red-400 hover:text-red-600 p-1.5 mt-4 shrink-0"
+                    aria-label={`Remove ${item.name || 'material row'}`}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <Label className="text-[11px] text-muted-foreground">{t('qty_ft', lang)}</Label>
+                    <Input type="number" step="0.01" value={item.qty} onChange={e => updateItem(idx, 'qty', e.target.value)} placeholder="0" className="h-8 mt-0.5" />
+                  </div>
+                  <div>
+                    <Label className="text-[11px] text-muted-foreground">{t('unit', lang)}</Label>
+                    <Input value={item.unit} onChange={e => updateItem(idx, 'unit', e.target.value)} placeholder="ft" className="h-8 mt-0.5" />
+                  </div>
+                  <div>
+                    <Label className="text-[11px] text-muted-foreground">Selling Rate (₹)</Label>
+                    <Input type="number" step="0.01" value={item.rate} onChange={e => updateItem(idx, 'rate', e.target.value)} placeholder="0" className="h-8 mt-0.5" />
+                  </div>
+                  <div>
+                    <Label className="text-[11px] text-amber-600 dark:text-amber-400">My Cost Rate (₹)</Label>
+                    <Input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={item.cost_rate ?? ''}
+                      onChange={e => updateItem(idx, 'cost_rate', e.target.value)}
+                      placeholder="Optional"
+                      className="h-8 mt-0.5 border-amber-500/30 focus-visible:ring-amber-500/40"
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t text-xs tabular-nums">
+                  <div>
+                    <span className="text-muted-foreground">My Margin: </span>
+                    {!matCalc?.hasCostRate ? (
+                      <span className="text-muted-foreground">—</span>
+                    ) : (
+                      <span className={`font-semibold ${isLoss ? 'text-red-500' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                        {formatCurrency(matCalc.marginPerUnit)}{unitSuffix}
+                        {isLoss ? ' (Loss)' : ''}
+                        {matCalc.hasCustomCost ? ` · Total ${formatCurrency(matCalc.totalMargin)}` : ''}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-right">
+                    <span className="text-muted-foreground">Amt: </span>
+                    <span className="font-semibold">{formatCurrency(amt)}</span>
+                    {matCalc?.hasCustomCost && (
+                      <span className="text-[11px] text-amber-600 dark:text-amber-400 ml-1.5">
+                        (Cost {formatCurrency(matCalc.actualCost)})
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )
+          })}
         </div>
 
         <Button type="button" variant="outline" size="sm" onClick={addItem}>
@@ -495,13 +626,13 @@ export default function JobMeasurementsEditor({
 
         <div className="rounded-lg bg-green-50 dark:bg-green-950/40 border border-green-200 dark:border-green-900 px-4 py-3 flex items-center justify-between">
           <span className="text-sm font-medium text-green-700 dark:text-green-300">{t('grand_total', lang)}</span>
-          <span className="text-lg font-bold text-green-800 dark:text-green-200">₹{grandTotal.toFixed(2)}</span>
+          <span className="text-lg font-bold text-green-800 dark:text-green-200 tabular-nums">{formatCurrency(grandTotal)}</span>
         </div>
 
         {materialCostSummary.hasCustomCosts && (
           <div className="rounded-lg border border-amber-500/30 bg-amber-500/[0.06] px-4 py-3 space-y-2">
             <p className="text-xs font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-400">
-              Custom Material Cost &amp; Profit Summary ({materialCostSummary.customCostItemCount} {materialCostSummary.customCostItemCount === 1 ? 'item' : 'items'})
+              Material Cost &amp; Margin Summary ({materialCostSummary.customCostItemCount} {materialCostSummary.customCostItemCount === 1 ? 'item' : 'items'})
             </p>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs tabular-nums">
               <div>
@@ -513,13 +644,13 @@ export default function JobMeasurementsEditor({
                 <p className="font-semibold text-sm text-amber-600 dark:text-amber-400">{formatCurrency(materialCostSummary.actualMaterialCost)}</p>
               </div>
               <div>
-                <p className="text-muted-foreground">Material Profit</p>
+                <p className="text-muted-foreground">Total Material Margin</p>
                 <p className={`font-bold text-sm ${materialCostSummary.materialProfit >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
                   {formatCurrency(materialCostSummary.materialProfit)}
                 </p>
               </div>
               <div>
-                <p className="text-muted-foreground">Gross Margin</p>
+                <p className="text-muted-foreground">Margin %</p>
                 <p className={`font-bold text-sm ${(materialCostSummary.marginPct ?? 0) >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
                   {materialCostSummary.marginPct !== null ? `${materialCostSummary.marginPct}%` : '—'}
                 </p>

@@ -41,3 +41,14 @@ export function formatDepth(ft) {
   if (!ft) return '-'
   return `${Number(ft).toFixed(0)} ft`
 }
+
+export function formatFeet(ft) {
+  const n = Number(ft || 0)
+  if (!Number.isFinite(n) || n <= 0) return '0 ft'
+  const rounded = Number(n.toFixed(2))
+  const formatted = new Intl.NumberFormat('en-IN', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  }).format(rounded)
+  return `${formatted} ft`
+}

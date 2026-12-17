@@ -3,7 +3,8 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { dashboardApi } from '@/lib/api'
 import { buildOverallAccounting } from '@/lib/dashboardAccounting'
-import { formatCurrency, formatDate, todayLocalISO, startOfMonthLocalISO, startOfWeekLocalISO } from '@/lib/format'
+import { sumCompletedDrillingFeet } from '@/lib/drilling'
+import { formatCurrency, formatDate, formatFeet, todayLocalISO, startOfMonthLocalISO, startOfWeekLocalISO } from '@/lib/format'
 import LoadingSpinner from '@/components/LoadingSpinner'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -17,7 +18,7 @@ import {
 import {
   Users, Truck, Wrench, CheckCircle2, IndianRupee,
   TrendingUp, AlertCircle, Fuel, ArrowRight, Receipt, TrendingDown,
-  LayoutDashboard, Calculator
+  LayoutDashboard, Calculator, Ruler
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useLang } from '@/contexts/LangContext'
@@ -123,6 +124,15 @@ export default function Dashboard() {
     [overallRaw, from, to, sortOrder]
   )
 
+  // Overall Total Drilling Feet — respects Today / This Week / This Month / All Time / Custom
+  const totalDrillingFeet = useMemo(() => {
+    const jobs = summary?.drillingJobs
+    if (Array.isArray(jobs)) {
+      return sumCompletedDrillingFeet(jobs, { from, to })
+    }
+    return Number(summary?.totalDrillingFeet || 0)
+  }, [summary?.drillingJobs, summary?.totalDrillingFeet, from, to])
+
   if (summaryLoading && activeTab === 'overview') return <LoadingSpinner />
 
   const stats = summary || {}
@@ -177,13 +187,33 @@ export default function Dashboard() {
 
         <TabsContent value="overview" className="mt-0 space-y-5 min-w-0">
 
+      {/* Date Filter Bar (shared with Overall Accounting & Vehicle Summary; filters Total Drilling Feet) */}
+      <DashboardDateFilterBar
+        preset={datePreset}
+        onPresetChange={setDatePreset}
+        customFrom={customFrom}
+        onCustomFromChange={setCustomFrom}
+        customTo={customTo}
+        onCustomToChange={setCustomTo}
+      />
+
       {/* Operations KPIs */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
         <Kpi title={t('total_customers', lang)} value={stats.totalCustomers || 0} icon={Users} tone="blue" />
         <Kpi title={t('total_vehicles', lang)} value={stats.totalVehicles || 0} icon={Truck} tone="purple" />
         <Kpi title={t('total_jobs', lang)} value={stats.totalJobs || 0} icon={Wrench} tone="orange"
           note={`${activeJobs} ${t('active', lang)}`} />
         <Kpi title={t('completed_jobs', lang)} value={stats.completedJobs || 0} icon={CheckCircle2} tone="green" />
+        <div className="col-span-2 sm:col-span-1">
+          <Kpi
+            title={hi ? 'कुल ड्रिलिंग फीट' : 'Total Drilling Feet'}
+            value={formatFeet(totalDrillingFeet)}
+            icon={Ruler}
+            tone="blue"
+            valueClass="text-blue-600 dark:text-blue-400 tabular-nums"
+            note={datePreset === 'all' ? (hi ? 'सभी वाहन (कुल)' : 'All vehicles · All Time') : periodLabel}
+          />
+        </div>
       </div>
 
       {/* Money KPIs */}

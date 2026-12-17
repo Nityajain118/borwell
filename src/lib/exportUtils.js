@@ -67,7 +67,7 @@ export function buildOverallAccountingCSV(accounting, meta = {}) {
 
   // Section 1: Summary Metrics
   out.push(['SUMMARY METRICS'])
-  out.push(['Total Job Revenue (INR)', 'Company Share Earned (INR)', 'Payments Received (INR)', 'Outstanding Amount (INR)', 'Total Fuel Expense (INR)', 'Labor & Wages (INR)', 'Other Expenses (INR)', hasOpeningBalance ? 'Closing Balance (INR)' : 'Net Profit (INR)'])
+  out.push(['Total Job Revenue (INR)', 'Co. Share After Cost (INR)', 'Payments Received (INR)', 'Outstanding Amount (INR)', 'Total Fuel Expense (INR)', 'Labor & Wages (INR)', 'Other Expenses (INR)', hasOpeningBalance ? 'Closing Balance (INR)' : 'Net Profit (INR)'])
   out.push([
     totals.totalJobRevenue ?? 0,
     totals.totalCompanyShare ?? 0,
@@ -91,22 +91,23 @@ export function buildOverallAccountingCSV(accounting, meta = {}) {
   out.push(['Total', fuelSummary.total?.entries ?? 0, fuelSummary.total?.litres ?? 0, fuelSummary.total?.amount ?? 0])
   out.push([])
 
-  // Section 3: 14-Column Consolidated Ledger
+  // Section 3: 15-Column Consolidated Ledger (with dynamic S.No.)
   out.push(['CONSOLIDATED BUSINESS LEDGER'])
   out.push([
-    'Date', 'Vehicle', 'Particulars', 'Customer / Village', 'Invoice / Ref',
-    'Job Amount', 'Svc Comm', 'Pipe Share', 'Co. Share', 'Owner Share',
+    'S.No.', 'Date', 'Vehicle', 'Particulars', 'Customer / Village', 'Invoice / Ref',
+    'Job Amount', 'Svc Comm', 'Pipe Share', 'Co. Share After Cost', 'Owner Share',
     'Fuel Expense', 'Labor Expense', 'Other Expense', 'Balance',
   ])
 
   if (hasOpeningBalance && meta.sortOrder !== 'desc') {
-    out.push([meta.from || '', '', 'Opening Balance (B/F from prior period)', '', '', '', '', '', '', '', '', '', '', openingBalance])
+    out.push(['—', meta.from || '', '', 'Opening Balance (B/F from prior period)', '', '', '', '', '', '', '', '', '', '', openingBalance])
   }
 
-  for (const r of rows) {
+  rows.forEach((r, idx) => {
     const particulars = r.particularsSub ? `${r.particulars} (${r.particularsSub})` : r.particulars
     const party = r.partySub ? `${r.party} — ${r.partySub}` : r.party
     out.push([
+      idx + 1,
       r.date || '',
       r.vehicleName || 'General',
       particulars || '',
@@ -122,14 +123,14 @@ export function buildOverallAccountingCSV(accounting, meta = {}) {
       fmtNumOrDash(r.otherExpense),
       r.balance ?? 0,
     ])
-  }
+  })
 
   if (hasOpeningBalance && meta.sortOrder === 'desc') {
-    out.push([meta.from || '', '', 'Opening Balance (B/F from prior period)', '', '', '', '', '', '', '', '', '', '', openingBalance])
+    out.push(['—', meta.from || '', '', 'Opening Balance (B/F from prior period)', '', '', '', '', '', '', '', '', '', '', openingBalance])
   }
 
   out.push([
-    'Total', '', '', '', '',
+    '', 'Total', '', '', '', '',
     totals.totalJobRevenue ?? 0,
     totals.totalServiceComm ?? 0,
     totals.totalPipeShare ?? 0,
@@ -164,7 +165,7 @@ export function buildVehicleSummaryCSV(accounting, meta = {}) {
   out.push([])
   out.push([
     'Vehicle', 'Registration No.', 'Total Jobs', 'Job Revenue (INR)',
-    'Company Share (INR)', 'Fuel Expense (INR)', 'Fuel Qty (L)',
+    'Co. Share After Cost (INR)', 'Fuel Expense (INR)', 'Fuel Qty (L)',
     'Labor Expense (INR)', 'Other Expense (INR)', 'Net Profit (INR)',
   ])
 
