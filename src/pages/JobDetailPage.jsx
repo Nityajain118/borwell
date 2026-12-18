@@ -91,11 +91,17 @@ function AssignVehicleDialog({ open, onClose, job, vehicles, drivers, onSave, lo
 // ─── Drilling Details Modal (reuses shared JobMeasurementsEditor) ────────────
 function DrillDetailsModal({ open, onClose, job, onSave, loading, markComplete }) {
   const { lang } = useLang()
-  const [measurements, setMeasurements] = useState(() => createInitialMeasurements(job, todayLocalISO()))
+  const [measurements, setMeasurements] = useState(() =>
+    createInitialMeasurements(job, job?.job_date || null, { markComplete: Boolean(markComplete) })
+  )
 
   useEffect(() => {
-    if (open) setMeasurements(createInitialMeasurements(job, todayLocalISO()))
-  }, [open, job])
+    if (open) {
+      setMeasurements(
+        createInitialMeasurements(job, job?.job_date || null, { markComplete: Boolean(markComplete) })
+      )
+    }
+  }, [open, job, markComplete])
 
   function handleSave() {
     const errMsg = validateMeasurements(measurements, { requireDepth: Boolean(markComplete) })
@@ -366,6 +372,22 @@ export default function JobDetailPage() {
                 <p className="font-medium">{formatDate(job.job_date)}</p>
               </div>
             </div>
+            {(job.drilling_start_date || job.completion_date) && (
+              <div className="grid grid-cols-2 gap-3 pl-6">
+                {job.drilling_start_date && (
+                  <div>
+                    <p className="text-xs text-muted-foreground">Drilling Start Date</p>
+                    <p className="text-sm font-medium">{formatDate(job.drilling_start_date)}</p>
+                  </div>
+                )}
+                {job.completion_date && (
+                  <div>
+                    <p className="text-xs text-muted-foreground">Completion Date</p>
+                    <p className="text-sm font-medium">{formatDate(job.completion_date)}</p>
+                  </div>
+                )}
+              </div>
+            )}
             {(job.location || job.village) && (
               <div className="flex items-center gap-2">
                 <MapPin className="h-4 w-4 text-muted-foreground shrink-0" />

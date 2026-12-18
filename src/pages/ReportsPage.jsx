@@ -119,7 +119,7 @@ export default function ReportsPage() {
           <p className={`text-xl font-bold tabular-nums ${totals.netProfit >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
             {formatCurrency(totals.netProfit)}
           </p>
-          <p className="text-[11px] text-muted-foreground mt-0.5">Co. Share After Cost − Expenses</p>
+          <p className="text-[11px] text-muted-foreground mt-0.5">Job Revenue − Expenses</p>
         </CardContent></Card>
         <Card className="col-span-2 lg:col-span-1"><CardContent className="p-4">
           <p className="text-xs text-muted-foreground">Live Outstanding</p>

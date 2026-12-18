@@ -1,20 +1,21 @@
 // ─────────────────────────────────────────────────────────────────────────────
 //  VEHICLE FULL ACCOUNTING — TRADITIONAL LEDGER ENGINE
 //  Combines a single vehicle's:
-//    1. Job Accounting invoices  -> Separate columns: Job Amount, Svc Comm, Pipe Share,
+//    1. Job Accounting invoices  -> Separate columns: Job Amount, Only Commission, Material / Pipe Share,
 //                                   Co. Share After Cost (eligible net KB income after material cost),
 //                                   Owner Share (pass-through)
 //    2. Vehicle Fuel entries     -> Fuel Expense column (Diesel / Petrol / Fuel + litres + rate + pump)
 //    3. Other Vehicle Expenses   -> Other Expense column (excluding income-marker rows)
 //
 //  Accounting Rules:
-//    - Eligible income added to Running Balance = Co. Share After Cost (material cost deducted once)
-//    - Expenses deducted from Running Balance   = Fuel Expense + Other Expense
+//    - Co. Share After Cost (separate metric) = Only Commission (Net) + Material / Pipe Share (Actual Margin)
+//    - Job Revenue added to Running Balance   = Total Job Revenue (invoice.final_amount)
+//    - Expenses deducted from Running Balance = Fuel Expense + Other Expense
 //    - Running Balance is ALWAYS calculated chronologically (oldest -> newest) across
 //      the full history first, so date-filtered views have an exact Opening Balance (B/F)
 //      and exact historical per-row balances regardless of ascending/descending display order.
-//    - Period Net Profit = Period Co. Share After Cost - Period Fuel Expense - Period Other Expense
-//    - Closing Balance   = Opening Balance + Period Net Profit
+//    - Period Net Profit / Remaining = Total Job Revenue - Total Fuel Expense - Other Expenses
+//    - Closing Balance               = Opening Balance + Period Net Profit
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { isIncomeMarkerExpense, isDeletedExpense, getCompanyShareAfterCost } from './api'
@@ -95,10 +96,10 @@ export function buildVehicleFullAccounting(
     seenIds.add(key)
 
     const jobAmount          = Number(inv.final_amount       || 0)
-    const svcComm            = Number(inv.serviceCommission  || 0)
-    const pipeShare          = Number(inv.pipeShare          || 0)
+    const svcComm            = Number(inv.onlyCommission     ?? inv.serviceCommission ?? 0)
+    const pipeShare          = Number(inv.materialPipeShare  ?? inv.pipeShare ?? 0)
     const grossCoShare       = Number(inv.grossCompanyShare  ?? inv.totalCompanyShare ?? 0)
-    const actualMaterialCost = Number(inv.actualMaterialCost || 0)
+    const actualMaterialCost = Number(inv.totalActualCost    ?? inv.actualMaterialCost ?? 0)
     const materialProfit     = Number(inv.materialProfit     || 0)
     const coShare            = getCompanyShareAfterCost(inv)
     const ownerShare         = Number(inv.vehicleOwnerShare  || 0)
@@ -128,8 +129,8 @@ export function buildVehicleFullAccounting(
       ownerShare,
       fuelExpense:    null,
       otherExpense:   null,
-      // Balance impact (net company share after deducting actual material cost once)
-      delta:          coShare,
+      // Balance impact (Total Job Revenue; Fuel & Other Expenses deducted separately from Job Revenue, never from Co. Share After Cost)
+      delta:          jobAmount,
       // Fuel meta
       fuelKind:       null,
       litres:         0,
@@ -304,7 +305,7 @@ export function buildVehicleFullAccounting(
   }
 
   const totalExpenses   = Number((totalFuel + totalOtherExpenses).toFixed(2))
-  const periodNetProfit = Number((totalCompanyShare - totalExpenses).toFixed(2))
+  const periodNetProfit = Number((totalJobRevenue - totalExpenses).toFixed(2))
   const closingBalance  = Number((openingBalance + periodNetProfit).toFixed(2))
   const totalLitres     = Number((dieselLitres + petrolLitres + unspecifiedLitres).toFixed(2))
 

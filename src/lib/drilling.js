@@ -336,6 +336,37 @@ export function hasCustomCostRate(item) {
 }
 
 /**
+ * Canonical Accounting Item Classifier (Single Source of Truth)
+ *
+ * - Service Accounting ("Only Commission" — 10% Commission / 90% Owner Share):
+ *     STRICTLY Drilling (incl. Depth, Borewell Drilling/Service), Recutting, and Flushing.
+ * - Material / Pipe Share (100% Company — Net Margin = Selling - Actual Cost):
+ *     Welding, Filter, PVC 8", PVC 9", MS 8/9", MS 6", MS 6.5", MS Pipe, Casing,
+ *     Joint, Additional, and ALL other material / pipe items.
+ */
+export function classifyAccountingItem(name = '') {
+  const n = String(name || '').trim().toLowerCase()
+  if (!n) return { bucket: 'material', serviceType: null }
+
+  // Explicit material/pipe items always belong to Material / Pipe Share
+  if (/(pvc|\bms\b|ms\s*pipe|casing|weld|welding|filter|joint|pipe)/i.test(n)) {
+    return { bucket: 'material', serviceType: null }
+  }
+
+  if (/\brecut(ting)?\b|re-?cut/i.test(n)) {
+    return { bucket: 'service', serviceType: 'recutting' }
+  }
+  if (/\bflush(ing)?\b/i.test(n)) {
+    return { bucket: 'service', serviceType: 'flushing' }
+  }
+  if (/^(drilling|depth)(\s|$|[\d–\-:(])|\bborewell\s*(drilling|service)\b/i.test(n)) {
+    return { bucket: 'service', serviceType: 'drilling' }
+  }
+
+  return { bucket: 'material', serviceType: null }
+}
+
+/**
  * Compute Customer Amount, Actual Material Cost, Margin per Unit, Total Material Margin (Profit),
  * and Gross Profit Margin (%) for a single material line item.
  */

@@ -233,7 +233,8 @@ export default function CustomerLedgerTab({ customer }) {
   async function handleWhatsApp() {
     setWaSending(true)
     try {
-      const message = buildLedgerMessage(customer, summary, allEntries, lang)
+      // WhatsApp messages are always generated in Hindi independently of app UI language
+      const message = buildLedgerMessage(customer, summary, allEntries)
       const ok = whatsappShare(customer?.mobile, message, (errMsg) => toast.error(errMsg))
       if (ok) toast.success('Opening WhatsApp...')
     } finally {

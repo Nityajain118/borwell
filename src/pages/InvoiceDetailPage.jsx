@@ -116,7 +116,8 @@ export default function InvoiceDetailPage() {
   async function handleWhatsApp() {
     setWaSending(true)
     try {
-      const message = buildInvoiceMessage(invoice, payments, lang)
+      // WhatsApp messages are always generated in Hindi independently of app UI language
+      const message = buildInvoiceMessage(invoice, payments)
       const mobile = invoice.customers?.mobile
       const ok = whatsappShare(mobile, message, (errMsg) => toast.error(errMsg))
       if (ok) toast.success('Opening WhatsApp...')

@@ -8,7 +8,7 @@ import {
   calcMaterialItemCostProfit,
   summarizeMaterialCosts,
 } from '@/lib/drilling'
-import { formatCurrency, todayLocalISO } from '@/lib/format'
+import { formatCurrency, todayLocalISO, toDateInputValue } from '@/lib/format'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -56,7 +56,8 @@ export function normalizeLineItems(savedItems) {
   return [depthRow, ...result]
 }
 
-export function createInitialMeasurements(job = null, defaultCompletionDate = todayLocalISO()) {
+export function createInitialMeasurements(job = null, defaultDate = null, options = {}) {
+  const { markComplete = false } = options || {}
   let parsedMaterials = null
   try {
     parsedMaterials = job?.materials ? JSON.parse(job.materials) : null
@@ -64,9 +65,29 @@ export function createInitialMeasurements(job = null, defaultCompletionDate = to
     parsedMaterials = null
   }
 
+  const savedStart      = toDateInputValue(job?.drilling_start_date)
+  const savedCompletion = toDateInputValue(job?.completion_date)
+  const savedJobDate    = toDateInputValue(job?.job_date)
+  const fallbackDate    = toDateInputValue(defaultDate) || savedJobDate || todayLocalISO()
+
+  // New borewell: default BOTH Drilling Start Date & Completion Date to Booking Date.
+  // Marking an existing job Complete: keep saved dates if present, else default to Booking Date.
+  // Editing an existing job: preserve saved DB dates strictly without silently injecting today's date.
+  const drillingStartDate = !job
+    ? fallbackDate
+    : markComplete
+      ? (savedStart || savedJobDate || fallbackDate)
+      : savedStart
+
+  const completionDate = !job
+    ? fallbackDate
+    : markComplete
+      ? (savedCompletion || savedJobDate || fallbackDate)
+      : savedCompletion
+
   return {
-    drillingStartDate: job?.drilling_start_date || '',
-    completionDate:    job?.completion_date || defaultCompletionDate || todayLocalISO(),
+    drillingStartDate,
+    completionDate,
     totalDepth:        job?.total_depth_ft ?? '',
     waterDepth:        job?.water_depth_ft ?? '',
     casingDepth:       job?.casing_depth_ft ?? '',
@@ -100,7 +121,6 @@ export function hasAnyMeasurementInput(m) {
   if (!m) return false
   if (parseFloat(m.totalDepth) > 0 || parseFloat(m.waterDepth) > 0 || parseFloat(m.casingDepth) > 0) return true
   if (parseFloat(m.singleRate) > 0 || parseFloat(m.manualAmount) > 0 || parseFloat(m.discount) > 0) return true
-  if (m.drillingStartDate) return true
   if (m.rateMode === 'slabs' && (m.slabs || []).some(s => parseFloat(s.to) > 0 || parseFloat(s.rate) > 0)) return true
   if ((m.lineItems || []).some(it => !isDepthRow(it) && (parseFloat(it.qty) > 0 || parseFloat(it.rate) > 0))) return true
   return false
@@ -185,8 +205,8 @@ export function buildMeasurementsPayload(m, { includeNotes = false } = {}) {
   })
 
   const payload = {
-    drilling_start_date: m.drillingStartDate || null,
-    completion_date:     m.completionDate || null,
+    drilling_start_date: toDateInputValue(m.drillingStartDate) || null,
+    completion_date:     toDateInputValue(m.completionDate) || null,
     total_depth_ft:      m.totalDepth !== '' && m.totalDepth != null ? parseFloat(m.totalDepth) : null,
     water_depth_ft:      m.waterDepth !== '' && m.waterDepth != null ? parseFloat(m.waterDepth) : null,
     casing_depth_ft:     m.casingDepth !== '' && m.casingDepth != null ? parseFloat(m.casingDepth) : null,

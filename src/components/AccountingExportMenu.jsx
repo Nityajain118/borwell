@@ -15,6 +15,7 @@ import {
   openWhatsAppWithReportMessage,
   downloadGeneratedPdf,
 } from '@/lib/vehicleAccountingExport'
+import { localizeAccountingTitleHindi } from '@/lib/whatsapp'
 
 /**
  * Independent Export Dropdown + PDF Ready / WhatsApp Share Dialog.
@@ -120,7 +121,7 @@ export default function AccountingExportMenu({
       })
       const out = await sharePdfNative({
         file:  pdfResult.file,
-        title: `${activeReportTitle} — ${shareMeta.vehicleName || ''}`.trim(),
+        title: `${localizeAccountingTitleHindi(activeReportTitle)} — ${shareMeta.vehicleName || ''}`.trim(),
         text:  msg,
       })
       if (out.shared) {

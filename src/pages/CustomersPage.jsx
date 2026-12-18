@@ -206,7 +206,8 @@ export default function CustomersPage() {
       const { data, error } = await ledgerApi.getCustomerLedgerData(c.id)
       if (error || !data) throw new Error('Failed to load ledger data')
       const { summary } = buildLedger(data.invoices || [], data.payments || [])
-      const message = buildLedgerMessage(c, summary, [], lang)
+      // WhatsApp messages are always generated in Hindi independently of app UI language
+      const message = buildLedgerMessage(c, summary, [])
       const ok = whatsappShare(c.mobile, message, (errMsg) => toast.error(errMsg))
       if (ok) toast.success('Opening WhatsApp...')
     } catch (err) {

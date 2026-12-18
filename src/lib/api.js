@@ -5,6 +5,8 @@ import { isExcludedPipeType, isGodownLocation, validateNewPipeType, PREDEFINED_P
 import {
   buildInvoiceLineItemsFromJob,
   buildPersistedInvoiceLineItems,
+  calcMaterialItemCostProfit,
+  classifyAccountingItem,
   summarizeMaterialCosts,
   resolveInvoiceLineItemsWithCostFallback,
   sumCompletedDrillingFeet,
@@ -2364,14 +2366,21 @@ export const dashboardApi = {
 }
 
 // ── Vehicle Accounting ────────────────────────────────────
-// Commission rules:
-//   Services (Depth/Recut/Flush/Weld/Filter): 10% → company
-//   Pipes (PVC 8/9", MS 8/9", MS 6/6.5"):    100% → company
-const _SVC_KW  = ['depth', 'drilling', 'recut', 'flush', 'flushing', 'weld', 'welding', 'filter', 'borewell service']
-const _PIPE_KW = ['pvc', 'ms pipe', 'ms 8', 'ms 9', 'ms 6', 'pipe']
+// Canonical Accounting Rules:
+//   1. Only Commission (Service Accounting — 10% Company / 90% Owner):
+//        STRICTLY Drilling (incl. Depth), Recutting, and Flushing.
+//        Net Only Commission = 10% of Service Grand Total − Applicable Service Costs.
+//   2. Material / Pipe Share (100% Company — Actual Margin):
+//        Welding, Filter, PVC 8", PVC 9", MS Pipe, Casing, Joint, Additional, & all other materials.
+//        Material / Pipe Share = Total Material Selling − Actual Material Cost
+//        (items without an entered cost_rate safely have 0 cost -> default 100%, never guessed).
+//   3. Co. Share After Cost = Only Commission (Net) + Material / Pipe Share (Actual Margin)
+//        === Gross Company Share − Total Actual Cost (every cost deducted EXACTLY ONCE).
+//   4. Owner Share = 90% of Service Grand Total (Drilling + Recutting + Flushing only).
 
-const _isService = (n = '') => { const s = n.toLowerCase(); return _SVC_KW.some(k => s.includes(k)) }
-const _isPipe    = (n = '') => { const s = n.toLowerCase(); return _PIPE_KW.some(k => s.includes(k)) }
+function _round2(n) {
+  return Number((Number(n) || 0).toFixed(2))
+}
 
 /**
  * Canonical reader for an invoice's Company Share After Cost.
@@ -2392,48 +2401,120 @@ export function calcCommission(invoice) {
   const lineItems = resolveInvoiceLineItemsWithCostFallback(invoice)
   const extraCharges = invoice.invoice_charges || []
 
-  let serviceAmt = 0, pipeAmt = 0
+  let drillingAmt = 0
+  let recuttingAmt = 0
+  let flushingAmt = 0
+  let serviceActualCost = 0
+  let serviceCostItemCount = 0
+
+  let materialSellingTotal = 0
+  let materialActualCost = 0
+  let materialItemCount = 0
+  let materialCustomCostCount = 0
 
   if (lineItems.length > 0) {
     for (const it of lineItems) {
-      const amt = Number(it.amount || 0)
-      if (_isPipe(it.name))         pipeAmt    += amt
-      else                          serviceAmt += amt   // depth + all services
+      const matCalc = calcMaterialItemCostProfit(it)
+      const amt = Number(it.amount !== undefined && it.amount !== null && it.amount !== '' ? it.amount : matCalc.customerAmount) || 0
+      const cls = classifyAccountingItem(it.name)
+
+      if (cls.bucket === 'service') {
+        if (cls.serviceType === 'recutting')     recuttingAmt += amt
+        else if (cls.serviceType === 'flushing') flushingAmt  += amt
+        else                                     drillingAmt  += amt
+
+        if (matCalc.hasCustomCost) {
+          serviceActualCost += matCalc.actualCost
+          serviceCostItemCount += 1
+        }
+      } else {
+        materialSellingTotal += amt
+        if (amt > 0 || matCalc.qty > 0) materialItemCount += 1
+        if (matCalc.hasCustomCost) {
+          materialActualCost += matCalc.actualCost
+          materialCustomCostCount += 1
+        }
+      }
     }
   } else if (invoice.basic_amount) {
-    serviceAmt += Number(invoice.basic_amount)          // single-rate invoice
+    // Legacy single-rate invoice without line_items snapshot
+    drillingAmt += Number(invoice.basic_amount) || 0
   }
 
   for (const c of extraCharges) {
     const amt = Number(c.amount || 0)
-    if (_isPipe(c.description)) pipeAmt    += amt
-    else                        serviceAmt += amt
+    const cls = classifyAccountingItem(c.description)
+    if (cls.bucket === 'service') {
+      if (cls.serviceType === 'recutting')     recuttingAmt += amt
+      else if (cls.serviceType === 'flushing') flushingAmt  += amt
+      else                                     drillingAmt  += amt
+    } else {
+      materialSellingTotal += amt
+      if (amt > 0) materialItemCount += 1
+    }
   }
 
-  const serviceCommission = serviceAmt * 0.10
-  const pipeShare         = pipeAmt
-  const totalCompanyShare = serviceCommission + pipeShare
-  const vehicleOwnerShare = (serviceAmt + pipeAmt) - totalCompanyShare  // = serviceAmt * 0.90
+  drillingAmt          = _round2(drillingAmt)
+  recuttingAmt         = _round2(recuttingAmt)
+  flushingAmt          = _round2(flushingAmt)
+  const serviceAmt     = _round2(drillingAmt + recuttingAmt + flushingAmt)
 
-  // Canonical material cost & margin summary (actual material cost deducted ONCE)
+  const grossServiceCommission = _round2(serviceAmt * 0.10)
+  serviceActualCost            = _round2(serviceActualCost)
+  const onlyCommission         = _round2(grossServiceCommission - serviceActualCost)
+
+  materialSellingTotal         = _round2(materialSellingTotal)
+  materialActualCost           = _round2(materialActualCost)
+  const materialPipeShare      = _round2(materialSellingTotal - materialActualCost)
+  const materialPipeMarginPct  = materialSellingTotal > 0
+    ? _round2((materialPipeShare / materialSellingTotal) * 100)
+    : null
+
+  const totalActualCost        = _round2(serviceActualCost + materialActualCost)
+  const grossCompanyShare      = _round2(grossServiceCommission + materialSellingTotal)
+  const companyShareAfterCost  = _round2(onlyCommission + materialPipeShare) // === grossCompanyShare - totalActualCost
+  const vehicleOwnerShare      = _round2(serviceAmt - grossServiceCommission) // === serviceAmt * 0.90
+
+  // Informational summary of items with explicit custom cost_rate (for summary strips)
   const matCosts = summarizeMaterialCosts(lineItems)
-  const netCompanyProfitAfterCost = Number((totalCompanyShare - matCosts.actualMaterialCost).toFixed(2))
 
   return {
+    // Service breakdown ("Only Commission")
+    drillingAmt,
+    recuttingAmt,
+    flushingAmt,
     serviceAmt,
-    pipeAmt,
-    serviceCommission,
-    pipeShare,
-    totalCompanyShare,
-    grossCompanyShare:         totalCompanyShare,
+    grossServiceCommission,
+    serviceActualCost,
+    hasServiceCosts:           serviceCostItemCount > 0,
+    onlyCommission,
+    serviceCommission:         onlyCommission,
+
+    // Material / Pipe Share breakdown (Actual Margin)
+    pipeAmt:                   materialSellingTotal,
+    materialSellingTotal,
+    materialActualCost,
+    materialItemCount,
+    hasMaterialItems:          materialItemCount > 0,
+    hasMaterialCustomCosts:    materialCustomCostCount > 0,
+    materialPipeShare,
+    pipeShare:                 materialPipeShare,
+    materialPipeMarginPct,
+
+    // Combined totals (ZERO double-counting)
+    totalActualCost,
+    totalCompanyShare:         grossCompanyShare,
+    grossCompanyShare,
+    netCompanyProfitAfterCost: companyShareAfterCost,
+    companyShareAfterCost,
     vehicleOwnerShare,
+
+    // Backward-compatible custom material cost summary fields
     hasCustomMaterialCosts:    matCosts.hasCustomCosts,
     materialSellingAmt:        matCosts.materialSellingAmt,
-    actualMaterialCost:        matCosts.actualMaterialCost,
+    actualMaterialCost:        totalActualCost,
     materialProfit:            matCosts.materialProfit,
     materialMarginPct:         matCosts.marginPct,
-    netCompanyProfitAfterCost,
-    companyShareAfterCost:     netCompanyProfitAfterCost,
   }
 }
 

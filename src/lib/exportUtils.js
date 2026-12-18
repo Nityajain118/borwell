@@ -95,7 +95,7 @@ export function buildOverallAccountingCSV(accounting, meta = {}) {
   out.push(['CONSOLIDATED BUSINESS LEDGER'])
   out.push([
     'S.No.', 'Date', 'Vehicle', 'Particulars', 'Customer / Village', 'Invoice / Ref',
-    'Job Amount', 'Svc Comm', 'Pipe Share', 'Co. Share After Cost', 'Owner Share',
+    'Job Amount', 'Only Commission', 'Material / Pipe Share', 'Co. Share After Cost', 'Owner Share',
     'Fuel Expense', 'Labor Expense', 'Other Expense', 'Balance',
   ])
 

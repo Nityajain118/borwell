@@ -68,6 +68,7 @@ function AddBoewellForm({ onSave, onCancel, loading, customers, vehicles, driver
   })
 
   const [measurements, setMeasurements] = useState(() => createInitialMeasurements(null, today))
+  const [startDateTouched, setStartDateTouched] = useState(false)
   const [completionDateTouched, setCompletionDateTouched] = useState(false)
 
   const [customerSearch, setCustomerSearch] = useState('')
@@ -76,12 +77,21 @@ function AddBoewellForm({ onSave, onCancel, loading, customers, vehicles, driver
 
   const set = (k, v) => {
     setForm(f => ({ ...f, [k]: v }))
-    if (k === 'job_date' && !completionDateTouched) {
-      setMeasurements(m => ({ ...m, completionDate: v || today }))
+    if (k === 'job_date') {
+      // Automatically sync Drilling Start Date & Completion Date to Booking Date
+      // unless the user explicitly customized them — never overwrite with today's date.
+      setMeasurements(m => ({
+        ...m,
+        ...(!startDateTouched ? { drillingStartDate: v } : {}),
+        ...(!completionDateTouched ? { completionDate: v } : {}),
+      }))
     }
   }
 
   function handleMeasurementsChange(next) {
+    if (next.drillingStartDate !== measurements.drillingStartDate) {
+      setStartDateTouched(true)
+    }
     if (next.completionDate !== measurements.completionDate) {
       setCompletionDateTouched(true)
     }
@@ -181,10 +191,20 @@ function AddBoewellForm({ onSave, onCancel, loading, customers, vehicles, driver
     if (showMeasurements) {
       const mErr = validateMeasurements(measurements, { requireDepth: false })
       if (mErr) { toast.error(mErr); return }
+      const effectiveStart      = measurements.drillingStartDate || form.job_date || null
+      const effectiveCompletion = measurements.completionDate || form.job_date || null
       if (hasAnyMeasurementInput(measurements)) {
-        measurementFields = buildMeasurementsPayload(measurements, { includeNotes: false })
+        measurementFields = buildMeasurementsPayload(
+          {
+            ...measurements,
+            drillingStartDate: effectiveStart || '',
+            completionDate:    effectiveCompletion || '',
+          },
+          { includeNotes: false }
+        )
       } else {
-        measurementFields.completion_date = measurements.completionDate || form.job_date || today
+        measurementFields.drilling_start_date = effectiveStart
+        measurementFields.completion_date     = effectiveCompletion
       }
     }
 

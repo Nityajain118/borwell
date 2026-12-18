@@ -8,9 +8,28 @@ export function formatCurrency(amount) {
   }).format(Number(amount))
 }
 
+// Normalize any stored date string (YYYY-MM-DD or ISO timestamp) to YYYY-MM-DD
+// without applying UTC timezone shifts.
+export function toDateInputValue(dateStr) {
+  if (!dateStr) return ''
+  const s = String(dateStr).trim()
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(s)
+  if (match) return match[1]
+  const d = new Date(s)
+  if (Number.isNaN(d.getTime())) return ''
+  return toLocalISO(d)
+}
+
 export function formatDate(dateStr) {
   if (!dateStr) return '-'
-  return new Date(dateStr).toLocaleDateString('en-IN', {
+  const s = String(dateStr).trim()
+  // Parse pure YYYY-MM-DD as a LOCAL calendar date (avoid JS UTC-midnight shift)
+  const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s)
+  const d = ymd
+    ? new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]))
+    : new Date(s)
+  if (Number.isNaN(d.getTime())) return '-'
+  return d.toLocaleDateString('en-IN', {
     day: '2-digit', month: 'short', year: 'numeric'
   })
 }

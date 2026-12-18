@@ -7,6 +7,7 @@ import {
   formatDepthRateDisplay,
   calcMaterialItemCostProfit,
   resolveInvoiceLineItemsWithCostFallback,
+  classifyAccountingItem,
 } from '@/lib/drilling'
 import {
   downloadJobAccountingCSV,
@@ -36,13 +37,9 @@ import { toast } from 'sonner'
 function todayISO() { return todayLocalISO() }
 function startOfMonth() { return startOfMonthLocalISO() }
 
-const SVC_KW  = ['depth','drilling','recut','flush','flushing','weld','welding','filter']
-const PIPE_KW = ['pvc','ms pipe','ms 8','ms 9','ms 6','pipe']
-const classifyItem = (name = '') => {
-  const n = name.toLowerCase()
-  if (PIPE_KW.some(k => n.includes(k))) return 'pipe'
-  return 'service'
-}
+// Canonical item classification lives in `@/lib/drilling` (`classifyAccountingItem`)
+// Service (Only Commission): Drilling, Recutting, Flushing ONLY
+// Material / Pipe Share: Welding, Filter, PVC, MS Pipe, Casing, Joint & all other materials
 
 // ── Depth × Rate Display Cell ────────────────────────────────────────────────
 function DepthRateCell({ info, compact = false }) {
@@ -77,150 +74,264 @@ function SCard({ label, value, color, big }) {
 }
 
 // ── Item-wise Breakdown (Shared across Job Accounting, Full Accounting & Dashboard) ──
-export function InvoiceBreakdown({ invoice }) {
+export function InvoiceBreakdown({ invoice, compact = false }) {
   const lineItems = resolveInvoiceLineItemsWithCostFallback(invoice)
   const extraCharges = invoice.invoice_charges || []
   const coShareAfterCost = getCompanyShareAfterCost(invoice)
   const grossCoShare = Number(invoice.grossCompanyShare ?? invoice.totalCompanyShare ?? 0)
+  const onlyCommission = Number(invoice.onlyCommission ?? invoice.serviceCommission ?? 0)
+  const grossServiceCommission = Number(invoice.grossServiceCommission ?? Number(((Number(invoice.serviceAmt || 0)) * 0.10).toFixed(2)))
+  const serviceActualCost = Number(invoice.serviceActualCost || 0)
+  const drillingAmt = Number(invoice.drillingAmt ?? invoice.serviceAmt ?? 0)
+  const recuttingAmt = Number(invoice.recuttingAmt || 0)
+  const flushingAmt = Number(invoice.flushingAmt || 0)
+  const serviceAmt = Number(invoice.serviceAmt || 0)
+  const materialSellingTotal = Number(invoice.materialSellingTotal ?? invoice.pipeAmt ?? 0)
+  const materialActualCost = Number(invoice.materialActualCost || 0)
+  const materialPipeShare = Number(invoice.materialPipeShare ?? invoice.pipeShare ?? 0)
+  const materialPipeMarginPct = invoice.materialPipeMarginPct !== undefined
+    ? invoice.materialPipeMarginPct
+    : (materialSellingTotal > 0 ? Number(((materialPipeShare / materialSellingTotal) * 100).toFixed(2)) : null)
+  const totalActualCost = Number(invoice.totalActualCost ?? invoice.actualMaterialCost ?? 0)
+
   const entityLabel = [invoice?.customers?.name, invoice?.customers?.village]
     .map(v => String(v || '').trim())
     .filter(Boolean)
     .join(' – ')
 
+  // Partition line items + extra charges using canonical classifier
+  const serviceItems = []
+  const materialItems = []
+  if (lineItems.length > 0) {
+    for (const it of lineItems) {
+      const cls = classifyAccountingItem(it.name)
+      if (cls.bucket === 'service') serviceItems.push({ ...it, _cls: cls, _isExtra: false })
+      else materialItems.push({ ...it, _cls: cls, _isExtra: false })
+    }
+  } else if (Number(invoice.basic_amount) > 0) {
+    serviceItems.push({
+      name: 'Drilling',
+      qty: invoice.total_depth_ft > 0 ? invoice.total_depth_ft : null,
+      unit: invoice.total_depth_ft > 0 ? 'ft' : '',
+      rate: invoice.rate_per_foot || null,
+      amount: Number(invoice.basic_amount),
+      _cls: { bucket: 'service', serviceType: 'drilling' },
+      _isExtra: false,
+    })
+  }
+  for (const c of extraCharges) {
+    const cls = classifyAccountingItem(c.description)
+    const item = { name: c.description, amount: Number(c.amount || 0), _cls: cls, _isExtra: true }
+    if (cls.bucket === 'service') serviceItems.push(item)
+    else materialItems.push(item)
+  }
+
   return (
-    <div className="bg-muted/20 border-t px-3 py-2.5 space-y-2 w-full">
-      <p className="text-xs font-semibold text-muted-foreground tracking-wide mb-2 break-words">
-        <span className="uppercase">Item-wise Breakdown</span>
+    <div className={compact ? 'bg-muted/20 border-t px-2.5 py-2 space-y-1.5 w-full' : 'bg-muted/20 border-t px-3 py-3 space-y-3 w-full'}>
+      <p className={compact ? 'text-[11px] font-semibold text-muted-foreground tracking-wide leading-tight break-words' : 'text-xs font-semibold text-muted-foreground tracking-wide break-words'}>
+        <span className="uppercase">Item-wise Accounting Breakdown</span>
         {entityLabel && <span className="ml-1 text-foreground/90">({entityLabel})</span>}
       </p>
-      <div className="space-y-1">
-        {lineItems.length === 0 && Number(invoice.basic_amount) > 0 && (
-          <div className="flex justify-between text-xs py-0.5">
-            <div className="flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-green-400 inline-block" />
-              <span>Drilling / Service</span>
-              {invoice.total_depth_ft > 0 && (
-                <span className="text-muted-foreground">{invoice.total_depth_ft} ft × ₹{invoice.rate_per_foot}</span>
-              )}
-            </div>
-            <div className="text-right">
-              <span className="font-semibold">{formatCurrency(invoice.basic_amount)}</span>
-              <span className="text-green-500 ml-1 text-xs">10%</span>
-            </div>
-          </div>
-        )}
-        {lineItems.map((it, i) => {
-          const type = classifyItem(it.name)
-          const matCalc = calcMaterialItemCostProfit(it)
-          const unitSuffix = it.unit ? `/${it.unit}` : ''
-          const isLoss = matCalc.hasCustomCost && Number(matCalc.marginPerUnit) < 0
-          return (
-            <div key={i} className="py-1 border-b border-border/30 last:border-b-0">
-              <div className="flex justify-between text-xs">
-                <div className="flex items-center gap-1.5 flex-1 min-w-0">
-                  <span className={`w-2 h-2 rounded-full inline-block shrink-0 ${type === 'pipe' ? 'bg-blue-400' : 'bg-green-400'}`} />
-                  <span className="truncate font-medium">{it.name}</span>
-                  {it.qty && (
-                    <span className="text-muted-foreground shrink-0">
-                      {it.qty}{it.unit ? ` ${it.unit}` : ''}{it.rate ? ` × ${formatCurrency(it.rate)}${unitSuffix}` : ''}
-                    </span>
+
+      {/* SECTION 1: ONLY COMMISSION (Service Accounting — Drilling, Recutting, Flushing) */}
+      <div className={compact ? 'rounded-md border border-green-500/20 bg-green-500/[0.03] px-2.5 py-1.5 space-y-1.5' : 'rounded-md border border-green-500/20 bg-green-500/[0.03] p-2.5 space-y-2'}>
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+          <span className={compact ? 'text-[10px] font-semibold uppercase tracking-wide text-green-700 dark:text-green-400 leading-tight' : 'text-[11px] font-semibold uppercase tracking-wide text-green-700 dark:text-green-400'}>
+            1. Only Commission — Service Accounting (Drilling, Recutting, Flushing)
+          </span>
+          <span className={compact ? 'text-[10px] text-muted-foreground leading-tight' : 'text-[11px] text-muted-foreground'}>10% Company · 90% Owner</span>
+        </div>
+
+        {serviceItems.length === 0 ? (
+          <p className={compact ? 'text-[11px] text-muted-foreground leading-snug' : 'text-xs text-muted-foreground'}>No service charges (Drilling / Recutting / Flushing) on this invoice.</p>
+        ) : (
+          <div className={compact ? 'space-y-0.5' : 'space-y-1'}>
+            {serviceItems.map((it, i) => {
+              const matCalc = it._isExtra ? { hasCustomCost: false } : calcMaterialItemCostProfit(it)
+              const unitSuffix = it.unit ? `/${it.unit}` : ''
+              return (
+                <div key={`svc-${i}`} className={`${compact ? 'py-0.5' : 'py-1'} border-b border-border/30 last:border-b-0`}>
+                  <div className={`flex justify-between ${compact ? 'text-[11px] leading-snug' : 'text-xs'} gap-2`}>
+                    <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                      <span className="w-1.5 h-1.5 rounded-full bg-green-500 inline-block shrink-0" />
+                      <span className="truncate font-medium">{it.name}</span>
+                      {it.qty && (
+                        <span className="text-muted-foreground shrink-0">
+                          {it.qty}{it.unit ? ` ${it.unit}` : ''}{it.rate ? ` × ${formatCurrency(it.rate)}${unitSuffix}` : ''}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-right shrink-0 tabular-nums">
+                      <span className="font-semibold">{formatCurrency(it.amount)}</span>
+                      <span className={`text-green-600 dark:text-green-400 ml-1 ${compact ? 'text-[10px]' : 'text-[11px]'}`}>10%</span>
+                    </div>
+                  </div>
+                  {matCalc.hasCustomCost && (
+                    <div className={`pl-3 mt-0.5 flex flex-wrap items-center justify-between gap-x-2.5 gap-y-0.5 ${compact ? 'text-[10px]' : 'text-[11px]'} text-muted-foreground tabular-nums`}>
+                      <div className="flex flex-wrap items-center gap-x-2">
+                        <span>My Cost Rate: <strong className="text-amber-600 dark:text-amber-400">{formatCurrency(matCalc.costRate)}{unitSuffix}</strong></span>
+                        <span>·</span>
+                        <span>Service Cost Deduction: <strong className="text-amber-600 dark:text-amber-400">{formatCurrency(matCalc.actualCost)}</strong></span>
+                      </div>
+                    </div>
                   )}
                 </div>
-                <div className="text-right shrink-0 ml-2">
-                  <span className="font-semibold">{formatCurrency(it.amount)}</span>
-                  <span className={`ml-1 text-xs ${type === 'pipe' ? 'text-blue-400' : 'text-green-500'}`}>{type === 'pipe' ? '100%' : '10%'}</span>
-                </div>
-              </div>
-              {matCalc.hasCustomCost && (
-                <div className="pl-3.5 mt-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-muted-foreground tabular-nums">
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
-                    <span>
-                      Customer Rate: <strong className="text-foreground">{formatCurrency(matCalc.sellingRate)}{unitSuffix}</strong>
-                    </span>
-                    <span>·</span>
-                    <span>
-                      My Cost Rate: <strong className="text-amber-600 dark:text-amber-400">{formatCurrency(matCalc.costRate)}{unitSuffix}</strong>
-                    </span>
-                    <span>·</span>
-                    <span>
-                      Actual Cost: <strong className="text-amber-600 dark:text-amber-400">{formatCurrency(matCalc.actualCost)}</strong>
-                    </span>
-                    <span>·</span>
-                    <span>
-                      My Margin:{' '}
-                      <strong className={isLoss ? 'text-red-500' : 'text-green-600 dark:text-green-400'}>
-                        {formatCurrency(matCalc.marginPerUnit)}{unitSuffix}{isLoss ? ' (Loss)' : ''}
-                      </strong>
-                    </span>
-                  </div>
-                  <span className={Number(matCalc.totalMargin) >= 0 ? 'text-green-600 dark:text-green-400 font-semibold' : 'text-red-500 font-semibold'}>
-                    Total Margin: {formatCurrency(matCalc.totalMargin)}
-                    {matCalc.marginPct !== null ? ` (${matCalc.marginPct}%)` : ''}
-                  </span>
-                </div>
-              )}
-            </div>
-          )
-        })}
-        {extraCharges.map((c, i) => {
-          const type = classifyItem(c.description)
-          return (
-            <div key={`ec${i}`} className="flex justify-between text-xs py-0.5">
-              <div className="flex items-center gap-1.5">
-                <span className={`w-2 h-2 rounded-full inline-block shrink-0 ${type === 'pipe' ? 'bg-blue-400' : 'bg-green-400'}`} />
-                <span>{c.description}</span>
-              </div>
-              <div className="text-right">
-                <span className="font-semibold">{formatCurrency(c.amount)}</span>
-                <span className={`ml-1 text-xs ${type === 'pipe' ? 'text-blue-400' : 'text-green-500'}`}>{type === 'pipe' ? '100%' : '10%'}</span>
-              </div>
-            </div>
-          )
-        })}
-      </div>
-      {/* Sub-totals (existing 10% Service Comm & 100% Pipe Share preserved unchanged) */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 pt-2 border-t text-xs">
-        <div><p className="text-muted-foreground">Service Amt</p><p className="font-semibold">{formatCurrency(invoice.serviceAmt)}</p></div>
-        <div><p className="text-muted-foreground">Svc Commission (10%)</p><p className="font-semibold text-green-500">{formatCurrency(invoice.serviceCommission)}</p></div>
-        <div><p className="text-muted-foreground">Pipe Amt</p><p className="font-semibold">{formatCurrency(invoice.pipeAmt)}</p></div>
-        <div><p className="text-muted-foreground">Pipe Share (100%)</p><p className="font-semibold text-blue-400">{formatCurrency(invoice.pipeShare)}</p></div>
-      </div>
-      {invoice.hasCustomMaterialCosts && (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-2 pt-2 border-t border-amber-500/20 bg-amber-500/[0.05] rounded-md p-2 text-xs tabular-nums">
+              )
+            })}
+          </div>
+        )}
+
+        {/* Drilling / Recutting / Flushing + Service Grand Total */}
+        <div className={`grid grid-cols-2 sm:grid-cols-4 ${compact ? 'gap-1.5 pt-1.5 text-[11px] leading-tight' : 'gap-2 pt-2 text-xs'} border-t border-green-500/20 tabular-nums`}>
           <div>
-            <p className="text-muted-foreground">Material Selling</p>
-            <p className="font-semibold">{formatCurrency(invoice.materialSellingAmt)}</p>
+            <p className={compact ? 'text-[10px] text-muted-foreground' : 'text-muted-foreground'}>Drilling</p>
+            <p className="font-semibold">{formatCurrency(drillingAmt)}</p>
           </div>
           <div>
-            <p className="text-muted-foreground">Actual Material Cost</p>
-            <p className="font-semibold text-amber-600 dark:text-amber-400">{formatCurrency(invoice.actualMaterialCost)}</p>
+            <p className={compact ? 'text-[10px] text-muted-foreground' : 'text-muted-foreground'}>Recutting</p>
+            <p className="font-semibold">{formatCurrency(recuttingAmt)}</p>
           </div>
           <div>
-            <p className="text-muted-foreground">Total Material Margin</p>
-            <p className={`font-semibold ${Number(invoice.materialProfit) >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
-              {formatCurrency(invoice.materialProfit)}{invoice.materialMarginPct !== null ? ` (${invoice.materialMarginPct}%)` : ''}
+            <p className={compact ? 'text-[10px] text-muted-foreground' : 'text-muted-foreground'}>Flushing</p>
+            <p className="font-semibold">{formatCurrency(flushingAmt)}</p>
+          </div>
+          <div>
+            <p className={compact ? 'text-[10px] text-muted-foreground' : 'text-muted-foreground'}>Service Grand Total</p>
+            <p className="font-bold text-foreground">{formatCurrency(serviceAmt)}</p>
+          </div>
+        </div>
+
+        {/* 10% Commission - Service Cost = Only Commission (Net) */}
+        <div className={`grid grid-cols-2 sm:grid-cols-3 ${compact ? 'gap-1.5 pt-1.5 text-[11px] leading-tight' : 'gap-2 pt-2 text-xs'} border-t border-green-500/15 tabular-nums`}>
+          <div>
+            <p className={compact ? 'text-[10px] text-muted-foreground' : 'text-muted-foreground'}>Commission (10%)</p>
+            <p className="font-semibold text-green-600 dark:text-green-400">{formatCurrency(grossServiceCommission)}</p>
+          </div>
+          <div>
+            <p className={compact ? 'text-[10px] text-muted-foreground' : 'text-muted-foreground'}>Service Cost / Deductions</p>
+            <p className={`font-semibold ${serviceActualCost > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'}`}>
+              {serviceActualCost > 0 ? `−${formatCurrency(serviceActualCost)}` : formatCurrency(0)}
             </p>
           </div>
-          <div>
-            <p className="text-muted-foreground">Co. Share After Cost</p>
-            <p className={`font-semibold ${coShareAfterCost >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
-              {formatCurrency(coShareAfterCost)}
+          <div className="col-span-2 sm:col-span-1">
+            <p className={compact ? 'text-[10px] text-muted-foreground' : 'text-muted-foreground'}>Only Commission (Net)</p>
+            <p className={`font-bold ${onlyCommission >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
+              {formatCurrency(onlyCommission)}
             </p>
           </div>
         </div>
-      )}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold border-t pt-2 tabular-nums">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+      </div>
+
+      {/* SECTION 2: MATERIAL / PIPE SHARE (Welding, Filter, PVC, MS Pipe, Casing & All Materials) */}
+      <div className={compact ? 'rounded-md border border-blue-500/20 bg-blue-500/[0.03] px-2.5 py-1.5 space-y-1.5' : 'rounded-md border border-blue-500/20 bg-blue-500/[0.03] p-2.5 space-y-2'}>
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+          <span className={compact ? 'text-[10px] font-semibold uppercase tracking-wide text-blue-700 dark:text-blue-400 leading-tight' : 'text-[11px] font-semibold uppercase tracking-wide text-blue-700 dark:text-blue-400'}>
+            2. Material / Pipe Share (Welding, Filter, PVC, MS Pipe &amp; Materials)
+          </span>
+          <span className={compact ? 'text-[10px] text-muted-foreground leading-tight' : 'text-[11px] text-muted-foreground'}>Actual Margin = Selling − Cost</span>
+        </div>
+
+        {materialItems.length === 0 ? (
+          <p className={compact ? 'text-[11px] text-muted-foreground leading-snug' : 'text-xs text-muted-foreground'}>No material / pipe items on this invoice.</p>
+        ) : (
+          <div className={compact ? 'space-y-0.5' : 'space-y-1'}>
+            {materialItems.map((it, i) => {
+              const matCalc = it._isExtra ? null : calcMaterialItemCostProfit(it)
+              const hasCustomCost = Boolean(matCalc?.hasCustomCost)
+              const unitSuffix = it.unit ? `/${it.unit}` : ''
+              const itemSelling = Number(it.amount || matCalc?.customerAmount || 0)
+              const itemCost = hasCustomCost ? Number(matCalc.actualCost || 0) : 0
+              const itemMargin = Number((itemSelling - itemCost).toFixed(2))
+              const isLoss = itemMargin < 0 || (hasCustomCost && Number(matCalc.marginPerUnit) < 0)
+
+              return (
+                <div key={`mat-${i}`} className={`${compact ? 'py-0.5' : 'py-1'} border-b border-border/30 last:border-b-0`}>
+                  <div className={`flex justify-between ${compact ? 'text-[11px] leading-snug' : 'text-xs'} gap-2`}>
+                    <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                      <span className="w-1.5 h-1.5 rounded-full bg-blue-400 inline-block shrink-0" />
+                      <span className="truncate font-medium">{it.name}</span>
+                      {it.qty && (
+                        <span className="text-muted-foreground shrink-0">
+                          {it.qty}{it.unit ? ` ${it.unit}` : ''}{it.rate ? ` × ${formatCurrency(it.rate)}${unitSuffix}` : ''}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-right shrink-0 tabular-nums">
+                      <span className="font-semibold">{formatCurrency(itemSelling)}</span>
+                      <span className={`text-blue-500 ml-1 ${compact ? 'text-[10px]' : 'text-[11px]'}`}>Material</span>
+                    </div>
+                  </div>
+                  <div className={`pl-3 ${compact ? 'mt-0.5 text-[10px] gap-x-2' : 'mt-1 text-[11px] gap-x-3'} flex flex-wrap items-center justify-between gap-y-0.5 text-muted-foreground tabular-nums`}>
+                    {hasCustomCost ? (
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span>
+                          Customer Rate: <strong className="text-foreground">{formatCurrency(matCalc.sellingRate)}{unitSuffix}</strong>
+                        </span>
+                        <span>·</span>
+                        <span>
+                          My Cost Rate: <strong className="text-amber-600 dark:text-amber-400">{formatCurrency(matCalc.costRate)}{unitSuffix}</strong>
+                        </span>
+                        <span>·</span>
+                        <span>
+                          Actual Cost: <strong className="text-amber-600 dark:text-amber-400">{formatCurrency(matCalc.actualCost)}</strong>
+                        </span>
+                        <span>·</span>
+                        <span>
+                          My Margin:{' '}
+                          <strong className={isLoss ? 'text-red-500' : 'text-green-600 dark:text-green-400'}>
+                            {formatCurrency(matCalc.marginPerUnit)}{unitSuffix}{isLoss ? ' (Loss)' : ''}
+                          </strong>
+                        </span>
+                      </div>
+                    ) : (
+                      <span>No cost rate entered (default 100% margin)</span>
+                    )}
+                    <span className={itemMargin >= 0 ? 'text-blue-600 dark:text-blue-400 font-semibold' : 'text-red-500 font-semibold'}>
+                      Material Margin: {formatCurrency(itemMargin)}
+                      {hasCustomCost && matCalc.marginPct !== null ? ` (${matCalc.marginPct}%)` : itemSelling > 0 ? ' (100%)' : ''}
+                    </span>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+
+        <div className={`grid grid-cols-1 sm:grid-cols-3 ${compact ? 'gap-1.5 pt-1.5 text-[11px] leading-tight' : 'gap-2 pt-2 text-xs'} border-t border-blue-500/20 tabular-nums`}>
+          <div>
+            <p className={compact ? 'text-[10px] text-muted-foreground' : 'text-muted-foreground'}>Total Material Selling</p>
+            <p className="font-semibold">{formatCurrency(materialSellingTotal)}</p>
+          </div>
+          <div>
+            <p className={compact ? 'text-[10px] text-muted-foreground' : 'text-muted-foreground'}>Actual Material Cost</p>
+            <p className={`font-semibold ${materialActualCost > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'}`}>
+              {formatCurrency(materialActualCost)}
+            </p>
+          </div>
+          <div>
+            <p className={compact ? 'text-[10px] text-muted-foreground' : 'text-muted-foreground'}>Material / Pipe Share (Margin)</p>
+            <p className={`font-bold ${materialPipeShare >= 0 ? 'text-blue-600 dark:text-blue-400' : 'text-red-500'}`}>
+              {formatCurrency(materialPipeShare)}
+              {materialPipeMarginPct !== null ? ` (${materialPipeMarginPct}%)` : ''}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* SECTION 3: FINAL ACCOUNTING RECONCILIATION BAR */}
+      <div className={`flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 ${compact ? 'text-[11px] pt-1.5' : 'text-xs pt-2'} font-bold border-t tabular-nums`}>
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
           <span className={coShareAfterCost >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}>
             Co. Share After Cost: {formatCurrency(coShareAfterCost)}
           </span>
-          {invoice.hasCustomMaterialCosts && Number(invoice.actualMaterialCost || 0) > 0 && (
-            <span className="font-normal text-[11px] text-muted-foreground">
-              (Gross {formatCurrency(grossCoShare)} − Cost {formatCurrency(invoice.actualMaterialCost)})
-            </span>
-          )}
+          <span className={`font-normal ${compact ? 'text-[10px]' : 'text-[11px]'} text-muted-foreground`}>
+            (= Only Comm {formatCurrency(onlyCommission)} + Mat/Pipe {formatCurrency(materialPipeShare)}
+            {totalActualCost > 0 ? ` · Gross ${formatCurrency(grossCoShare)} − Cost ${formatCurrency(totalActualCost)}` : ''})
+          </span>
         </div>
-        <span className="text-orange-500">Owner Share: {formatCurrency(invoice.vehicleOwnerShare)}</span>
+        <span className="text-orange-500">
+          Owner Share (90% Service): {formatCurrency(invoice.vehicleOwnerShare)}
+        </span>
       </div>
     </div>
   )
@@ -329,42 +440,49 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
   const filtFuel = useMemo(() => fuelEntries.filter(f => (!from || f.entry_date >= from) && (!to || f.entry_date <= to)), [fuelEntries, from, to])
   const filtExp  = useMemo(() => expenses.filter(e   => !isIncomeMarkerExpense(e.description) && (!from || e.expense_date >= from) && (!to || e.expense_date <= to)), [expenses, from, to])
 
-  // Aggregate summary (uses canonical Co. Share After Cost; material costs deducted once)
+  // Aggregate summary (uses canonical Only Commission + Material / Pipe Share = Co. Share After Cost)
   const summary = useMemo(() => {
     let totalInv=0, totalSvcAmt=0, totalSvcComm=0, totalPipeAmt=0, totalPipeShare=0
     let totalCoShare=0, totalGrossCoShare=0, totalOwner=0
-    let totalMatSelling=0, totalMatCost=0, totalMatProfit=0, hasCustomMaterialCosts=false
+    let totalMatSelling=0, totalMatCost=0, totalMatProfit=0, totalActualCost=0, hasCustomMaterialCosts=false
     for (const inv of invoices) {
       totalInv          += Number(inv.final_amount       || 0)
       totalSvcAmt       += Number(inv.serviceAmt         || 0)
-      totalSvcComm      += Number(inv.serviceCommission  || 0)
-      totalPipeAmt      += Number(inv.pipeAmt            || 0)
-      totalPipeShare    += Number(inv.pipeShare          || 0)
+      totalSvcComm      += Number(inv.onlyCommission ?? inv.serviceCommission ?? 0)
+      totalPipeAmt      += Number(inv.materialSellingTotal ?? inv.pipeAmt ?? 0)
+      totalPipeShare    += Number(inv.materialPipeShare ?? inv.pipeShare ?? 0)
       totalGrossCoShare += Number(inv.grossCompanyShare  ?? inv.totalCompanyShare ?? 0)
       totalCoShare      += getCompanyShareAfterCost(inv)
       totalOwner        += Number(inv.vehicleOwnerShare  || 0)
-      if (inv.hasCustomMaterialCosts) {
+      totalActualCost   += Number(inv.totalActualCost ?? inv.actualMaterialCost ?? 0)
+      totalMatSelling   += Number(inv.materialSellingTotal ?? inv.pipeAmt ?? 0)
+      totalMatCost      += Number(inv.materialActualCost || 0)
+      totalMatProfit    += Number(inv.materialPipeShare ?? inv.pipeShare ?? 0)
+      if (inv.hasCustomMaterialCosts || Number(inv.totalActualCost || 0) > 0) {
         hasCustomMaterialCosts = true
-        totalMatSelling += Number(inv.materialSellingAmt || 0)
-        totalMatCost    += Number(inv.actualMaterialCost || 0)
-        totalMatProfit  += Number(inv.materialProfit     || 0)
       }
     }
+    totalSvcComm       = Number(totalSvcComm.toFixed(2))
+    totalPipeAmt       = Number(totalPipeAmt.toFixed(2))
+    totalPipeShare     = Number(totalPipeShare.toFixed(2))
     totalCoShare       = Number(totalCoShare.toFixed(2))
     totalGrossCoShare  = Number(totalGrossCoShare.toFixed(2))
+    totalOwner         = Number(totalOwner.toFixed(2))
+    totalActualCost    = Number(totalActualCost.toFixed(2))
     const totalFuel    = filtFuel.reduce((s,f) => s+Number(f.total_amount||0),0)
     const totalOthExp  = filtExp.reduce((s,e) => s+Number(e.amount||0),0)
     const totalVehExp  = totalFuel + totalOthExp
-    const netProfit    = Number((totalCoShare - totalVehExp).toFixed(2))
+    const netProfit    = Number((totalInv - totalVehExp).toFixed(2))
     const ownerPaid    = ownerPayments.reduce((s,p) => s+Number(p.amount||0),0)
     const remaining    = Math.max(0, totalOwner - ownerPaid)
-    const matMarginPct = hasCustomMaterialCosts && totalMatSelling > 0
+    const matMarginPct = totalMatSelling > 0
       ? Number(((totalMatProfit / totalMatSelling) * 100).toFixed(2))
       : null
     return {
       jobCount: invoices.length, totalInv, totalSvcAmt, totalSvcComm, totalPipeAmt, totalPipeShare,
       totalCoShare, totalGrossCoShare, totalOwner, totalFuel, totalOthExp, totalVehExp, netProfit, ownerPaid, remaining,
       hasCustomMaterialCosts,
+      totalActualCost,
       totalMatSelling: Number(totalMatSelling.toFixed(2)),
       totalMatCost:    Number(totalMatCost.toFixed(2)),
       totalMatProfit:  Number(totalMatProfit.toFixed(2)),
@@ -422,8 +540,8 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               <SCard label="Total Jobs"              value={summary.jobCount}                       />
               <SCard label="Invoice Revenue"         value={formatCurrency(summary.totalInv)}       color="blue" />
-              <SCard label="Service Commission (10%)" value={formatCurrency(summary.totalSvcComm)} color="green" />
-              <SCard label="Pipe Share (100%)"       value={formatCurrency(summary.totalPipeShare)} color="green" />
+              <SCard label="Only Commission"         value={formatCurrency(summary.totalSvcComm)}   color={summary.totalSvcComm>=0?'green':'red'} />
+              <SCard label="Material / Pipe Share"   value={formatCurrency(summary.totalPipeShare)} color={summary.totalPipeShare>=0?'blue':'red'} />
               <SCard label="Co. Share After Cost"    value={formatCurrency(summary.totalCoShare)}   color={summary.totalCoShare>=0?'green':'red'} big />
               <SCard label="Vehicle Owner Share"     value={formatCurrency(summary.totalOwner)}     color="orange" big />
               <SCard label="Total Vehicle Expenses"  value={formatCurrency(summary.totalVehExp)}    color="red" />
@@ -492,17 +610,12 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
               <span className="font-semibold text-foreground">Job Accounting</span>
               <span>Jobs: <strong className="text-foreground">{summary.jobCount}</strong></span>
               <span>Total: <strong className="text-foreground">{formatCurrency(summary.totalInv)}</strong></span>
+              <span>Only Commission: <strong className={summary.totalSvcComm >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}>{formatCurrency(summary.totalSvcComm)}</strong></span>
+              <span>Material / Pipe Share: <strong className={summary.totalPipeShare >= 0 ? 'text-blue-500' : 'text-red-500'}>{formatCurrency(summary.totalPipeShare)}</strong></span>
               <span>Co. Share After Cost: <strong className={summary.totalCoShare >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}>{formatCurrency(summary.totalCoShare)}</strong></span>
               <span>Owner Share: <strong className="text-orange-400">{formatCurrency(summary.totalOwner)}</strong></span>
-              {summary.hasCustomMaterialCosts && (
-                <>
-                  <span>Mat. Cost: <strong className="text-amber-600 dark:text-amber-400">{formatCurrency(summary.totalMatCost)}</strong></span>
-                  <span>
-                    Mat. Margin: <strong className={summary.totalMatProfit >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}>
-                      {formatCurrency(summary.totalMatProfit)}{summary.matMarginPct !== null ? ` (${summary.matMarginPct}%)` : ''}
-                    </strong>
-                  </span>
-                </>
+              {summary.totalActualCost > 0 && (
+                <span>Total Cost: <strong className="text-amber-600 dark:text-amber-400">{formatCurrency(summary.totalActualCost)}</strong></span>
               )}
             </div>
             <AccountingExportMenu
@@ -536,10 +649,12 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                 vehicleReg,
                 periodLabel,
                 summaryLines: [
-                  `Total Jobs: ${summary.jobCount}`,
-                  `Total Job Amount: ${formatCurrency(summary.totalInv)}`,
-                  `Co. Share After Cost: ${formatCurrency(summary.totalCoShare)}`,
-                  `Owner Share: ${formatCurrency(summary.totalOwner)}`,
+                  `कुल कार्य: ${summary.jobCount}`,
+                  `कुल कार्य राशि: ${formatCurrency(summary.totalInv)}`,
+                  `केवल कमीशन: ${formatCurrency(summary.totalSvcComm)}`,
+                  `मटेरियल / पाइप हिस्सा: ${formatCurrency(summary.totalPipeShare)}`,
+                  `कंपनी हिस्सा (लागत बाद): ${formatCurrency(summary.totalCoShare)}`,
+                  `वाहन मालिक हिस्सा: ${formatCurrency(summary.totalOwner)}`,
                 ],
               }}
             />
@@ -551,10 +666,10 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
           )}
           {!isLoading && invoices.length > 0 && (
             <>
-              {/* Desktop table */}
-              <div className="hidden md:block rounded-lg border overflow-x-auto bg-card">
+              {/* Desktop table with sticky header */}
+              <div className="hidden md:block rounded-lg border overflow-auto max-h-[72vh] bg-card">
                 <table className="w-full text-xs xl:text-[13px] border-collapse">
-                  <thead className="bg-muted/50">
+                  <thead className="sticky top-0 z-20 bg-muted/95 backdrop-blur-sm shadow-[0_1px_0_0_hsl(var(--border))]">
                     <tr>
                       <th className="text-center px-1.5 py-2.5 font-medium w-8 whitespace-nowrap">S.No.</th>
                       <th className="text-left px-1.5 xl:px-2 py-2.5 font-medium whitespace-nowrap">Date</th>
@@ -563,8 +678,8 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                       <th className="text-left px-1.5 xl:px-2 py-2.5 font-medium whitespace-nowrap">Invoice</th>
                       <th className="text-left px-1.5 xl:px-2 py-2.5 font-medium whitespace-nowrap">Depth × Rate</th>
                       <th className="text-right px-1.5 xl:px-2 py-2.5 font-medium whitespace-nowrap">Total</th>
-                      <th className="text-right px-1.5 xl:px-2 py-2.5 font-medium text-green-500 whitespace-nowrap">Svc Comm</th>
-                      <th className="text-right px-1.5 xl:px-2 py-2.5 font-medium text-blue-400 whitespace-nowrap">Pipe Share</th>
+                      <th className="text-right px-1.5 xl:px-2 py-2.5 font-medium text-green-500 whitespace-nowrap">Only Commission</th>
+                      <th className="text-right px-1.5 xl:px-2 py-2.5 font-medium text-blue-400 whitespace-nowrap">Material / Pipe Share</th>
                       <th className="text-right px-1.5 xl:px-2 py-2.5 font-medium text-green-600 dark:text-green-400 whitespace-nowrap">Co. Share After Cost</th>
                       <th className="text-right px-1.5 xl:px-2 py-2.5 font-medium text-orange-400 whitespace-nowrap">Owner Share</th>
                       <th className="px-1 py-2.5 w-6"></th>
@@ -572,6 +687,8 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                   </thead>
                   <tbody className="tabular-nums">
                     {invoices.map((inv, idx) => {
+                      const invOnlyComm = Number(inv.onlyCommission ?? inv.serviceCommission ?? 0)
+                      const invMatPipe  = Number(inv.materialPipeShare ?? inv.pipeShare ?? 0)
                       const invCoShareAfterCost = getCompanyShareAfterCost(inv)
                       return (
                       <React.Fragment key={inv.id}>
@@ -584,8 +701,8 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                           <td className="px-1.5 xl:px-2 py-2 whitespace-nowrap"><Badge variant="outline" className="text-[11px] px-1.5 py-0 font-mono">{inv.invoice_number||'—'}</Badge></td>
                           <td className="px-1.5 xl:px-2 py-2 max-w-[155px]"><DepthRateCell info={extractJobDepthRate(inv)} /></td>
                           <td className="px-1.5 xl:px-2 py-2 text-right font-semibold whitespace-nowrap">{formatCurrency(inv.final_amount)}</td>
-                          <td className="px-1.5 xl:px-2 py-2 text-right text-green-500 whitespace-nowrap">{formatCurrency(inv.serviceCommission)}</td>
-                          <td className="px-1.5 xl:px-2 py-2 text-right text-blue-400 whitespace-nowrap">{formatCurrency(inv.pipeShare)}</td>
+                          <td className={`px-1.5 xl:px-2 py-2 text-right whitespace-nowrap ${invOnlyComm >= 0 ? 'text-green-500' : 'text-red-500'}`}>{formatCurrency(invOnlyComm)}</td>
+                          <td className={`px-1.5 xl:px-2 py-2 text-right whitespace-nowrap ${invMatPipe >= 0 ? 'text-blue-400' : 'text-red-500'}`}>{formatCurrency(invMatPipe)}</td>
                           <td className={`px-1.5 xl:px-2 py-2 text-right font-bold whitespace-nowrap ${invCoShareAfterCost >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>{formatCurrency(invCoShareAfterCost)}</td>
                           <td className="px-1.5 xl:px-2 py-2 text-right font-bold text-orange-400 whitespace-nowrap">{formatCurrency(inv.vehicleOwnerShare)}</td>
                           <td className="px-1 py-2 text-center">{expanded===inv.id?<ChevronDown className="h-3.5 w-3.5 inline"/>:<ChevronRight className="h-3.5 w-3.5 inline"/>}</td>
@@ -599,8 +716,8 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                     <tr className="border-t bg-muted/60 font-bold text-xs xl:text-[13px]">
                       <td colSpan={6} className="px-2 py-2.5 text-right">Total</td>
                       <td className="px-1.5 xl:px-2 py-2.5 text-right whitespace-nowrap">{formatCurrency(summary.totalInv)}</td>
-                      <td className="px-1.5 xl:px-2 py-2.5 text-right text-green-500 whitespace-nowrap">{formatCurrency(summary.totalSvcComm)}</td>
-                      <td className="px-1.5 xl:px-2 py-2.5 text-right text-blue-400 whitespace-nowrap">{formatCurrency(summary.totalPipeShare)}</td>
+                      <td className={`px-1.5 xl:px-2 py-2.5 text-right whitespace-nowrap ${summary.totalSvcComm >= 0 ? 'text-green-500' : 'text-red-500'}`}>{formatCurrency(summary.totalSvcComm)}</td>
+                      <td className={`px-1.5 xl:px-2 py-2.5 text-right whitespace-nowrap ${summary.totalPipeShare >= 0 ? 'text-blue-400' : 'text-red-500'}`}>{formatCurrency(summary.totalPipeShare)}</td>
                       <td className={`px-1.5 xl:px-2 py-2.5 text-right whitespace-nowrap ${summary.totalCoShare >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>{formatCurrency(summary.totalCoShare)}</td>
                       <td className="px-1.5 xl:px-2 py-2.5 text-right text-orange-400 whitespace-nowrap">{formatCurrency(summary.totalOwner)}</td>
                       <td className="px-1"></td>
@@ -632,8 +749,18 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                           <p className="font-bold shrink-0">{formatCurrency(inv.final_amount)}</p>
                         </div>
                         <div className="grid grid-cols-2 gap-2 text-xs pt-1 border-t tabular-nums">
-                          <div><p className="text-muted-foreground">Svc Comm</p><p className="font-semibold text-green-500">{formatCurrency(inv.serviceCommission)}</p></div>
-                          <div><p className="text-muted-foreground">Pipe Share</p><p className="font-semibold text-blue-400">{formatCurrency(inv.pipeShare)}</p></div>
+                          <div>
+                            <p className="text-muted-foreground">Only Commission</p>
+                            <p className={`font-semibold ${Number(inv.onlyCommission ?? inv.serviceCommission ?? 0) >= 0 ? 'text-green-500' : 'text-red-500'}`}>
+                              {formatCurrency(inv.onlyCommission ?? inv.serviceCommission)}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-muted-foreground">Material / Pipe Share</p>
+                            <p className={`font-semibold ${Number(inv.materialPipeShare ?? inv.pipeShare ?? 0) >= 0 ? 'text-blue-400' : 'text-red-500'}`}>
+                              {formatCurrency(inv.materialPipeShare ?? inv.pipeShare)}
+                            </p>
+                          </div>
                           <div>
                             <p className="text-muted-foreground">Co. Share After Cost</p>
                             <p className={`font-semibold ${getCompanyShareAfterCost(inv) >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
@@ -670,8 +797,7 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                 <p className="text-xs text-muted-foreground leading-tight mb-1">Co. Share After Cost</p>
                 <p className={`text-base font-bold ${fullAccounting.totals.totalCompanyShare >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>{formatCurrency(fullAccounting.totals.totalCompanyShare)}</p>
                 <p className="text-[11px] text-muted-foreground mt-0.5">
-                  Svc {formatCurrency(fullAccounting.totals.totalServiceComm)} + Pipe {formatCurrency(fullAccounting.totals.totalPipeShare)}
-                  {fullAccounting.totals.totalActualMaterialCost > 0 ? ` − Cost ${formatCurrency(fullAccounting.totals.totalActualMaterialCost)}` : ''}
+                  Only Comm {formatCurrency(fullAccounting.totals.totalServiceComm)} + Mat/Pipe {formatCurrency(fullAccounting.totals.totalPipeShare)}
                 </p>
               </CardContent>
             </Card>
@@ -705,7 +831,7 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                 <p className="text-[11px] text-muted-foreground mt-0.5">
                   {fullAccounting.hasOpeningBalance
                     ? `B/F ${formatCurrency(fullAccounting.openingBalance)} · Period ${formatCurrency(fullAccounting.totals.netProfit)}`
-                    : 'Co. Share After Cost − Expenses'}
+                    : 'Total Job Revenue − Fuel & Other Exp.'}
                 </p>
               </CardContent>
             </Card>
@@ -789,11 +915,12 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                   vehicleReg,
                   periodLabel,
                   summaryLines: [
-                    `Total Job Revenue: ${formatCurrency(fullAccounting.totals.totalJobRevenue)}`,
-                    `Co. Share After Cost: ${formatCurrency(fullAccounting.totals.totalCompanyShare)}`,
-                    `Total Fuel Expense: ${formatCurrency(fullAccounting.totals.totalFuel)} (${fullAccounting.totals.totalLitres} L)`,
-                    `Other Expenses: ${formatCurrency(fullAccounting.totals.totalOtherExpenses)}`,
-                    `${fullAccounting.hasOpeningBalance ? 'Closing Balance' : 'Net Profit'}: ${formatCurrency(fullAccounting.closingBalance)}`,
+                    `कुल कार्य आय: ${formatCurrency(fullAccounting.totals.totalJobRevenue)}`,
+                    `कंपनी हिस्सा (लागत बाद): ${formatCurrency(fullAccounting.totals.totalCompanyShare)}`,
+                    `वाहन मालिक हिस्सा: ${formatCurrency(fullAccounting.totals.totalOwnerShare)}`,
+                    `कुल ईंधन खर्च: ${formatCurrency(fullAccounting.totals.totalFuel)} (${fullAccounting.totals.totalLitres} L)`,
+                    `अन्य खर्च: ${formatCurrency(fullAccounting.totals.totalOtherExpenses)}`,
+                    `${fullAccounting.hasOpeningBalance ? 'अंतिम शेष राशि' : 'शुद्ध लाभ / शेष'}: ${formatCurrency(fullAccounting.closingBalance)}`,
                   ],
                 }}
               />
@@ -805,9 +932,9 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
           ) : fullAccounting.rows.length === 0 && !fullAccounting.hasOpeningBalance ? (
             <p className="text-center py-8 text-muted-foreground">No accounting transactions found for this period.</p>
           ) : (
-            <div className="rounded-lg border overflow-x-auto bg-card">
+            <div className="rounded-lg border overflow-auto max-h-[72vh] bg-card">
               <table className="w-full text-[11px] xl:text-xs min-w-[920px] lg:min-w-0 border-collapse">
-                <thead className="bg-muted/50">
+                <thead className="sticky top-0 z-20 bg-muted/95 backdrop-blur-sm shadow-[0_1px_0_0_hsl(var(--border))]">
                   <tr>
                     <th className="text-center px-1 xl:px-1.5 py-2 font-medium whitespace-nowrap w-7">S.No.</th>
                     <th className="text-left px-1 xl:px-1.5 py-2 font-medium whitespace-nowrap">Date</th>
@@ -816,8 +943,8 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                     <th className="text-left px-1 xl:px-1.5 py-2 font-medium whitespace-nowrap">Invoice / Ref</th>
                     <th className="text-left px-1 xl:px-1.5 py-2 font-medium whitespace-nowrap">Depth × Rate</th>
                     <th className="text-right px-1 xl:px-1.5 py-2 font-medium whitespace-nowrap">Job Amt</th>
-                    <th className="text-right px-1 xl:px-1.5 py-2 font-medium text-green-500 whitespace-nowrap">Svc Comm</th>
-                    <th className="text-right px-1 xl:px-1.5 py-2 font-medium text-blue-400 whitespace-nowrap">Pipe Share</th>
+                    <th className="text-right px-1 xl:px-1.5 py-2 font-medium text-green-500 whitespace-nowrap">Only Commission</th>
+                    <th className="text-right px-1 xl:px-1.5 py-2 font-medium text-blue-400 whitespace-nowrap">Material / Pipe Share</th>
                     <th className="text-right px-1 xl:px-1.5 py-2 font-medium text-green-600 dark:text-green-400 whitespace-nowrap">Co. Share After Cost</th>
                     <th className="text-right px-1 xl:px-1.5 py-2 font-medium text-orange-400 whitespace-nowrap">Owner Share</th>
                     <th className="text-right px-1 xl:px-1.5 py-2 font-medium text-red-500 whitespace-nowrap">Fuel Exp.</th>
@@ -884,10 +1011,10 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                         <td className="px-1 xl:px-1.5 py-2 text-right font-semibold whitespace-nowrap">
                           {row.jobAmount != null ? formatCurrency(row.jobAmount) : <span className="text-muted-foreground font-normal">—</span>}
                         </td>
-                        <td className="px-1 xl:px-1.5 py-2 text-right text-green-500 whitespace-nowrap">
+                        <td className={`px-1 xl:px-1.5 py-2 text-right whitespace-nowrap ${row.svcComm != null && row.svcComm < 0 ? 'text-red-500' : 'text-green-500'}`}>
                           {row.svcComm != null ? formatCurrency(row.svcComm) : <span className="text-muted-foreground">—</span>}
                         </td>
-                        <td className="px-1 xl:px-1.5 py-2 text-right text-blue-400 whitespace-nowrap">
+                        <td className={`px-1 xl:px-1.5 py-2 text-right whitespace-nowrap ${row.pipeShare != null && row.pipeShare < 0 ? 'text-red-500' : 'text-blue-400'}`}>
                           {row.pipeShare != null ? formatCurrency(row.pipeShare) : <span className="text-muted-foreground">—</span>}
                         </td>
                         <td className={`px-1 xl:px-1.5 py-2 text-right font-bold whitespace-nowrap ${row.coShare != null && row.coShare < 0 ? 'text-red-500' : 'text-green-600 dark:text-green-400'}`}>
@@ -939,8 +1066,8 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                   <tr className="border-t bg-muted/60 font-bold text-[11px] xl:text-xs">
                     <td colSpan={6} className="px-1.5 py-2.5 text-right">Total</td>
                     <td className="px-1 xl:px-1.5 py-2.5 text-right whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalJobRevenue)}</td>
-                    <td className="px-1 xl:px-1.5 py-2.5 text-right text-green-500 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalServiceComm)}</td>
-                    <td className="px-1 xl:px-1.5 py-2.5 text-right text-blue-400 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalPipeShare)}</td>
+                    <td className={`px-1 xl:px-1.5 py-2.5 text-right whitespace-nowrap ${fullAccounting.totals.totalServiceComm >= 0 ? 'text-green-500' : 'text-red-500'}`}>{formatCurrency(fullAccounting.totals.totalServiceComm)}</td>
+                    <td className={`px-1 xl:px-1.5 py-2.5 text-right whitespace-nowrap ${fullAccounting.totals.totalPipeShare >= 0 ? 'text-blue-400' : 'text-red-500'}`}>{formatCurrency(fullAccounting.totals.totalPipeShare)}</td>
                     <td className={`px-1 xl:px-1.5 py-2.5 text-right whitespace-nowrap ${fullAccounting.totals.totalCompanyShare >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>{formatCurrency(fullAccounting.totals.totalCompanyShare)}</td>
                     <td className="px-1 xl:px-1.5 py-2.5 text-right text-orange-400 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalOwnerShare)}</td>
                     <td className="px-1 xl:px-1.5 py-2.5 text-right text-red-500 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalFuel)}</td>
