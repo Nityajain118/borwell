@@ -56,8 +56,7 @@ export function normalizeLineItems(savedItems) {
   return [depthRow, ...result]
 }
 
-export function createInitialMeasurements(job = null, defaultDate = null, options = {}) {
-  const { markComplete = false } = options || {}
+export function createInitialMeasurements(job = null, defaultDate = null) {
   let parsedMaterials = null
   try {
     parsedMaterials = job?.materials ? JSON.parse(job.materials) : null
@@ -66,28 +65,20 @@ export function createInitialMeasurements(job = null, defaultDate = null, option
   }
 
   const savedStart      = toDateInputValue(job?.drilling_start_date)
-  const savedCompletion = toDateInputValue(job?.completion_date)
   const savedJobDate    = toDateInputValue(job?.job_date)
-  const fallbackDate    = toDateInputValue(defaultDate) || savedJobDate || todayLocalISO()
+  const savedCompletion = toDateInputValue(job?.completion_date)
+  const fallbackDate    = toDateInputValue(defaultDate) || todayLocalISO()
 
-  // New borewell: default BOTH Drilling Start Date & Completion Date to Booking Date.
-  // Marking an existing job Complete: keep saved dates if present, else default to Booking Date.
-  // Editing an existing job: preserve saved DB dates strictly without silently injecting today's date.
-  const drillingStartDate = !job
-    ? fallbackDate
-    : markComplete
-      ? (savedStart || savedJobDate || fallbackDate)
-      : savedStart
-
-  const completionDate = !job
-    ? fallbackDate
-    : markComplete
-      ? (savedCompletion || savedJobDate || fallbackDate)
-      : savedCompletion
+  // Single canonical date synchronized with Booking Date (`job_date`):
+  // - Existing borewell: always load saved drilling_start_date -> job_date -> historical completion_date
+  //   (never blank when a date exists, and never silently replaced with today's date).
+  // - New borewell: default to Booking Date (or today).
+  const drillingStartDate = job
+    ? (savedStart || savedJobDate || savedCompletion || toDateInputValue(defaultDate) || '')
+    : fallbackDate
 
   return {
     drillingStartDate,
-    completionDate,
     totalDepth:        job?.total_depth_ft ?? '',
     waterDepth:        job?.water_depth_ft ?? '',
     casingDepth:       job?.casing_depth_ft ?? '',
@@ -204,9 +195,11 @@ export function buildMeasurementsPayload(m, { includeNotes = false } = {}) {
     }
   })
 
+  const syncedDate = toDateInputValue(m?.drillingStartDate) || null
+
   const payload = {
-    drilling_start_date: toDateInputValue(m.drillingStartDate) || null,
-    completion_date:     toDateInputValue(m.completionDate) || null,
+    drilling_start_date: syncedDate,
+    ...(syncedDate ? { job_date: syncedDate } : {}),
     total_depth_ft:      m.totalDepth !== '' && m.totalDepth != null ? parseFloat(m.totalDepth) : null,
     water_depth_ft:      m.waterDepth !== '' && m.waterDepth != null ? parseFloat(m.waterDepth) : null,
     casing_depth_ft:     m.casingDepth !== '' && m.casingDepth != null ? parseFloat(m.casingDepth) : null,
@@ -287,10 +280,6 @@ export default function JobMeasurementsEditor({
           <div className="space-y-1">
             <Label>{t('drilling_start_date', lang)}</Label>
             <Input type="date" value={m.drillingStartDate} onChange={e => setField('drillingStartDate', e.target.value)} />
-          </div>
-          <div className="space-y-1">
-            <Label>{t('completion_date', lang)}</Label>
-            <Input type="date" value={m.completionDate} onChange={e => setField('completionDate', e.target.value)} />
           </div>
           <div className="space-y-1">
             <Label>Total Drilling Depth (ft) {requireDepth && <span className="text-red-500">*</span>}</Label>

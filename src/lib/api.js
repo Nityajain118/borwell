@@ -1,5 +1,5 @@
 import { supabase } from './supabase'
-import { todayLocalISO } from './format'
+import { todayLocalISO, toDateInputValue } from './format'
 import { store, mockDrivers } from './mockData'
 import { isExcludedPipeType, isGodownLocation, validateNewPipeType, PREDEFINED_PIPE_TYPES, normalizePipeName } from './pipeInventory'
 import {
@@ -336,6 +336,39 @@ export const driversApi = {
   },
 }
 
+// ── Borewell Two-Way Date Synchronization Helpers ────────────
+/**
+ * Normalize & synchronize Booking Date (`job_date`) and Drilling Start Date
+ * (`drilling_start_date`) so both fields are always identical YYYY-MM-DD strings.
+ */
+export function resolveSyncedJobDate(data = {}) {
+  const start = toDateInputValue(data?.drilling_start_date)
+  const book  = toDateInputValue(data?.job_date)
+  if ('drilling_start_date' in data && start) return start
+  if ('job_date' in data && book) return book
+  return start || book || null
+}
+
+/**
+ * Compare canonical billing fields between `beforeJob` and `afterJob`.
+ * Returns `false` when only date/notes/non-billing fields changed so linked
+ * invoices receive ONLY a surgical `invoice_date` update (never altering
+ * invoice totals, line items, discounts, or payment statuses).
+ */
+export function didJobBillingFieldsChange(beforeJob, afterJob) {
+  if (!beforeJob || !afterJob) return true
+  const numEq = (a, b) => Number(a || 0) === Number(b || 0)
+  const strEq = (a, b) => String(a || '') === String(b || '')
+  if (!numEq(beforeJob.total_depth_ft, afterJob.total_depth_ft)) return true
+  if (!strEq(beforeJob.drilling_rate_mode || 'single', afterJob.drilling_rate_mode || 'single')) return true
+  if (!numEq(beforeJob.drilling_rate, afterJob.drilling_rate)) return true
+  if (!numEq(beforeJob.drilling_amount, afterJob.drilling_amount)) return true
+  if (!numEq(beforeJob.discount, afterJob.discount)) return true
+  const beforeItems = JSON.stringify(buildPersistedInvoiceLineItems(buildInvoiceLineItemsFromJob(beforeJob)))
+  const afterItems  = JSON.stringify(buildPersistedInvoiceLineItems(buildInvoiceLineItemsFromJob(afterJob)))
+  return beforeItems !== afterItems
+}
+
 // ── Jobs ───────────────────────────────────────────────────
 export const jobsApi = {
   getAll: (filters = {}) => {
@@ -380,6 +413,7 @@ export const jobsApi = {
   },
 
   create: (data) => {
+    const syncedCreateDate = resolveSyncedJobDate(data) || todayLocalISO()
     if (DEMO_MODE) {
       const customer = store.customers.find(c => c.id === data.customer_id)
       const vehicle  = store.vehicles.find(v => v.id === data.vehicle_id) || null
@@ -391,6 +425,8 @@ export const jobsApi = {
       const driver = drivers.find(d => d.id === data.driver_id) || null
       const rec = {
         ...data,
+        job_date:            syncedCreateDate,
+        drilling_start_date: syncedCreateDate,
         id:         'j_new_' + Date.now(),
         job_number: nextJobNumber(),
         created_at: new Date().toISOString(),
@@ -405,7 +441,7 @@ export const jobsApi = {
       customer_id:         data.customer_id,
       vehicle_id:          data.vehicle_id  || null,
       driver_id:           data.driver_id   || null,
-      job_date:            data.job_date,
+      job_date:            syncedCreateDate,
       location:            data.location    || null,
       village:             data.village     || null,
       district:            data.district    || null,
@@ -415,8 +451,7 @@ export const jobsApi = {
       water_depth_ft:      data.water_depth_ft  ?? null,
       casing_depth_ft:     data.casing_depth_ft ?? null,
       water_found:         data.water_found     ?? null,
-      drilling_start_date: data.drilling_start_date || null,
-      completion_date:     data.completion_date     || null,
+      drilling_start_date: syncedCreateDate,
       drilling_rate_mode:  data.drilling_rate_mode  || 'single',
       drilling_rate:       data.drilling_rate       ?? null,
       drilling_amount:     data.drilling_amount     ?? null,
@@ -431,15 +466,18 @@ export const jobsApi = {
   },
 
   update: async (id, data) => {
+    const syncedDate = resolveSyncedJobDate(data)
     const syncTriggers = [
+      'job_date', 'drilling_start_date',
       'vehicle_id', 'total_depth_ft', 'drilling_rate_mode',
       'drilling_rate', 'drilling_amount', 'rate_slabs', 'materials', 'discount',
     ]
-    const shouldSyncInvoices = syncTriggers.some(k => k in data)
+    const shouldCheckInvoiceSync = syncTriggers.some(k => k in data)
 
     if (DEMO_MODE) {
       const idx = store.jobs.findIndex(j => j.id === id)
       if (idx >= 0) {
+        const beforeJob = { ...store.jobs[idx] }
         if ('vehicle_id' in data) {
           const vehicle = data.vehicle_id ? store.vehicles.find(v => v.id === data.vehicle_id) : null
           data.vehicles = vehicle ? { name: vehicle.name, reg_number: vehicle.reg_number } : null
@@ -453,32 +491,57 @@ export const jobsApi = {
           const driver = data.driver_id ? driversList.find(d => d.id === data.driver_id) : null
           data.drivers = driver ? { name: driver.name } : null
         }
-        Object.assign(store.jobs[idx], data)
+        Object.assign(store.jobs[idx], data, syncedDate ? { job_date: syncedDate, drilling_start_date: syncedDate } : {})
         const updatedJob = { ...store.jobs[idx] }
         let syncedInvoicesCount = 0
-        if (shouldSyncInvoices) {
-          const rawItems = buildInvoiceLineItemsFromJob(updatedJob)
-          const persistedItems = buildPersistedInvoiceLineItems(rawItems)
-          const basicAmt = Number(persistedItems.reduce((s, it) => s + Number(it.amount || 0), 0).toFixed(2))
+        if (shouldCheckInvoiceSync) {
+          const billingChanged = didJobBillingFieldsChange(beforeJob, updatedJob)
+          const rawItems = billingChanged ? buildInvoiceLineItemsFromJob(updatedJob) : null
+          const persistedItems = billingChanged ? buildPersistedInvoiceLineItems(rawItems) : null
+          const basicAmt = billingChanged
+            ? Number(persistedItems.reduce((s, it) => s + Number(it.amount || 0), 0).toFixed(2))
+            : 0
           for (const inv of store.invoices) {
             if (inv.job_id !== id) continue
-            const extraTotal = Number((inv._charges || []).reduce((s, c) => s + Number(c.amount || 0), 0).toFixed(2))
-            const disc = 'discount' in data ? Math.max(0, Number(updatedJob.discount || 0)) : Number(inv.discount || 0)
-            const finalAmt = Math.max(0, Number((basicAmt + extraTotal - disc).toFixed(2)))
-            inv.line_items = JSON.stringify(persistedItems)
-            inv.basic_amount = basicAmt
-            inv.additional_total = extraTotal
-            inv.discount = disc
-            inv.final_amount = finalAmt
-            inv.total_depth_ft = updatedJob.total_depth_ft ?? inv.total_depth_ft
-            inv.rate_per_foot = updatedJob.drilling_rate_mode === 'single' ? (updatedJob.drilling_rate ?? null) : null
-            if ('vehicle_id' in data) inv.vehicle_id = updatedJob.vehicle_id || null
-            syncedInvoicesCount += 1
+            let touched = false
+            if (billingChanged) {
+              const extraTotal = Number((inv._charges || []).reduce((s, c) => s + Number(c.amount || 0), 0).toFixed(2))
+              const disc = 'discount' in data ? Math.max(0, Number(updatedJob.discount || 0)) : Number(inv.discount || 0)
+              const finalAmt = Math.max(0, Number((basicAmt + extraTotal - disc).toFixed(2)))
+              inv.line_items = JSON.stringify(persistedItems)
+              inv.basic_amount = basicAmt
+              inv.additional_total = extraTotal
+              inv.discount = disc
+              inv.final_amount = finalAmt
+              inv.total_depth_ft = updatedJob.total_depth_ft ?? inv.total_depth_ft
+              inv.rate_per_foot = updatedJob.drilling_rate_mode === 'single' ? (updatedJob.drilling_rate ?? null) : null
+              touched = true
+            }
+            if ('vehicle_id' in data && inv.vehicle_id !== (updatedJob.vehicle_id || null)) {
+              inv.vehicle_id = updatedJob.vehicle_id || null
+              touched = true
+            }
+            if (syncedDate && toDateInputValue(inv.invoice_date) !== syncedDate) {
+              inv.invoice_date = syncedDate
+              touched = true
+            }
+            if (touched) syncedInvoicesCount += 1
           }
         }
         return { data: updatedJob, syncedInvoicesCount, syncWarning: null, error: null }
       }
       return { data: { id, ...data }, syncedInvoicesCount: 0, syncWarning: null, error: null }
+    }
+
+    // Read existing job row so we only recalculate invoice billing fields if they actually changed
+    let beforeJob = null
+    if (shouldCheckInvoiceSync) {
+      const { data: existingRow } = await supabase
+        .from('borewell_jobs')
+        .select('id, job_date, drilling_start_date, vehicle_id, total_depth_ft, drilling_rate_mode, drilling_rate, drilling_amount, rate_slabs, materials, discount')
+        .eq('id', id)
+        .maybeSingle()
+      beforeJob = existingRow || null
     }
 
     // Build a payload with ONLY known borewell_jobs columns to avoid Supabase "unknown column" errors.
@@ -492,6 +555,12 @@ export const jobsApi = {
     for (const key of knownFields) {
       if (key in data) payload[key] = data[key] === '' ? null : data[key]
     }
+    // Enforce strict two-way synchronization between Booking Date and Drilling Start Date
+    if (syncedDate) {
+      payload.job_date            = syncedDate
+      payload.drilling_start_date = syncedDate
+    }
+
     const { data: updatedJob, error } = await supabase
       .from('borewell_jobs')
       .update(payload)
@@ -504,50 +573,64 @@ export const jobsApi = {
     let syncedInvoicesCount = 0
     let syncWarning = null
 
-    if (shouldSyncInvoices && updatedJob) {
+    if (shouldCheckInvoiceSync && updatedJob) {
       const { data: linkedInvoices, error: invFetchErr } = await supabase
         .from('invoices')
-        .select('id, invoice_number, additional_total, discount, status, vehicle_id, invoice_charges(amount), payments(amount)')
+        .select('id, invoice_number, invoice_date, additional_total, discount, status, vehicle_id, invoice_charges(amount), payments(amount)')
         .eq('job_id', id)
 
       if (!invFetchErr && Array.isArray(linkedInvoices) && linkedInvoices.length > 0) {
-        const rawItems = buildInvoiceLineItemsFromJob(updatedJob)
-        const persistedItems = buildPersistedInvoiceLineItems(rawItems)
-        const basicAmt = Number(persistedItems.reduce((s, it) => s + Number(it.amount || 0), 0).toFixed(2))
+        const billingChanged = didJobBillingFieldsChange(beforeJob, updatedJob)
+        const rawItems = billingChanged ? buildInvoiceLineItemsFromJob(updatedJob) : null
+        const persistedItems = billingChanged ? buildPersistedInvoiceLineItems(rawItems) : null
+        const basicAmt = billingChanged
+          ? Number(persistedItems.reduce((s, it) => s + Number(it.amount || 0), 0).toFixed(2))
+          : 0
         const updatedStatuses = []
 
         for (const inv of linkedInvoices) {
-          const chargesSum = Array.isArray(inv.invoice_charges) && inv.invoice_charges.length > 0
-            ? Number(inv.invoice_charges.reduce((s, c) => s + Number(c.amount || 0), 0).toFixed(2))
-            : Number(inv.additional_total || 0)
-          const disc = 'discount' in data
-            ? Math.max(0, Number(updatedJob.discount || 0))
-            : Math.max(0, Number(inv.discount || 0))
-          const clampedDisc = Math.min(disc, Number((basicAmt + chargesSum).toFixed(2)))
-          const finalAmt = Math.max(0, Number((basicAmt + chargesSum - clampedDisc).toFixed(2)))
+          const invPatch = {}
 
-          const totalPaid = Array.isArray(inv.payments)
-            ? Number(inv.payments.reduce((s, p) => s + Number(p.amount || 0), 0).toFixed(2))
-            : 0
-          const nextStatus = finalAmt > 0 && totalPaid >= finalAmt
-            ? 'paid'
-            : totalPaid > 0
-              ? 'partial'
-              : 'unpaid'
+          if (billingChanged) {
+            const chargesSum = Array.isArray(inv.invoice_charges) && inv.invoice_charges.length > 0
+              ? Number(inv.invoice_charges.reduce((s, c) => s + Number(c.amount || 0), 0).toFixed(2))
+              : Number(inv.additional_total || 0)
+            const disc = 'discount' in data
+              ? Math.max(0, Number(updatedJob.discount || 0))
+              : Math.max(0, Number(inv.discount || 0))
+            const clampedDisc = Math.min(disc, Number((basicAmt + chargesSum).toFixed(2)))
+            const finalAmt = Math.max(0, Number((basicAmt + chargesSum - clampedDisc).toFixed(2)))
 
-          const invPatch = {
-            line_items:       JSON.stringify(persistedItems),
-            basic_amount:     basicAmt,
-            additional_total: chargesSum,
-            discount:         clampedDisc,
-            final_amount:     finalAmt,
-            total_depth_ft:   updatedJob.total_depth_ft ?? null,
-            rate_per_foot:    updatedJob.drilling_rate_mode === 'single' ? (updatedJob.drilling_rate ?? null) : null,
-            status:           nextStatus,
+            const totalPaid = Array.isArray(inv.payments)
+              ? Number(inv.payments.reduce((s, p) => s + Number(p.amount || 0), 0).toFixed(2))
+              : 0
+            const nextStatus = finalAmt > 0 && totalPaid >= finalAmt
+              ? 'paid'
+              : totalPaid > 0
+                ? 'partial'
+                : 'unpaid'
+
+            invPatch.line_items       = JSON.stringify(persistedItems)
+            invPatch.basic_amount     = basicAmt
+            invPatch.additional_total = chargesSum
+            invPatch.discount         = clampedDisc
+            invPatch.final_amount     = finalAmt
+            invPatch.total_depth_ft   = updatedJob.total_depth_ft ?? null
+            invPatch.rate_per_foot    = updatedJob.drilling_rate_mode === 'single' ? (updatedJob.drilling_rate ?? null) : null
+            invPatch.status           = nextStatus
+            updatedStatuses.push(nextStatus)
           }
-          if ('vehicle_id' in data) {
+
+          if ('vehicle_id' in data && (updatedJob.vehicle_id || null) !== (inv.vehicle_id || null)) {
             invPatch.vehicle_id = updatedJob.vehicle_id || null
           }
+
+          // Synchronize invoice_date with Booking Date / Drilling Start Date without touching amounts
+          if (syncedDate && toDateInputValue(inv.invoice_date) !== syncedDate) {
+            invPatch.invoice_date = syncedDate
+          }
+
+          if (Object.keys(invPatch).length === 0) continue
 
           const { data: syncedRows, error: invUpdateErr } = await supabase
             .from('invoices')
@@ -556,15 +639,14 @@ export const jobsApi = {
             .select('id')
 
           if (invUpdateErr || !syncedRows || syncedRows.length === 0) {
-            syncWarning = 'Job measurements saved, but updating the linked invoice requires Admin or Manager permissions.'
+            syncWarning = 'Job details saved, but updating the linked invoice requires Admin or Manager permissions.'
           } else {
             syncedInvoicesCount += 1
-            updatedStatuses.push(nextStatus)
           }
         }
 
         // Reconcile parent job billing status if invoice payment state shifted
-        if (updatedStatuses.length > 0 && ['invoice_generated', 'partially_paid', 'fully_paid'].includes(updatedJob.status)) {
+        if (billingChanged && updatedStatuses.length > 0 && ['invoice_generated', 'partially_paid', 'fully_paid'].includes(updatedJob.status)) {
           const allPaid = updatedStatuses.every(s => s === 'paid')
           const anyPaid = updatedStatuses.some(s => s === 'paid' || s === 'partial')
           const nextJobStatus = allPaid ? 'fully_paid' : anyPaid ? 'partially_paid' : 'invoice_generated'
@@ -2238,6 +2320,7 @@ export const dashboardApi = {
           status: j.status,
           total_depth_ft: j.total_depth_ft,
           job_date: j.job_date,
+          drilling_start_date: j.drilling_start_date,
           completion_date: j.completion_date,
           materials: j.materials,
         })),
@@ -2246,7 +2329,7 @@ export const dashboardApi = {
     const [customers, vehicles, jobs, billing, payments, fuel, expenses] = await Promise.all([
       supabase.from('customers').select('id', { count: 'exact', head: true }).eq('is_active', true),
       supabase.from('vehicles').select('id', { count: 'exact', head: true }).eq('is_active', true),
-      supabase.from('borewell_jobs').select('id, vehicle_id, status, total_depth_ft, job_date, completion_date, materials', { count: 'exact' }),
+      supabase.from('borewell_jobs').select('id, vehicle_id, status, total_depth_ft, job_date, drilling_start_date, completion_date, materials', { count: 'exact' }),
       supabase.from('invoices').select('final_amount, status'),
       supabase.from('payments').select('amount, payment_type'),
       supabase.from('fuel_entries').select('total_amount'),

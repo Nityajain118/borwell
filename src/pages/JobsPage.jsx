@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { jobsApi, customersApi, vehiclesApi, driversApi, villagesApi } from '@/lib/api'
 import { dedupeVillages, resolveCanonicalVillage } from '@/lib/villages'
-import { formatDate, formatDepth, formatCurrency, todayLocalISO } from '@/lib/format'
+import { formatDate, formatDepth, formatCurrency, todayLocalISO, toDateInputValue } from '@/lib/format'
 import VillageAutocomplete from '@/components/VillageAutocomplete'
 import JobMeasurementsEditor, {
   createInitialMeasurements,
@@ -68,32 +68,22 @@ function AddBoewellForm({ onSave, onCancel, loading, customers, vehicles, driver
   })
 
   const [measurements, setMeasurements] = useState(() => createInitialMeasurements(null, today))
-  const [startDateTouched, setStartDateTouched] = useState(false)
-  const [completionDateTouched, setCompletionDateTouched] = useState(false)
 
   const [customerSearch, setCustomerSearch] = useState('')
   const [showDropdown, setShowDropdown]     = useState(false)
   const [mobileExists, setMobileExists]     = useState(null) // existing customer if mobile matches
 
+  // Two-way synchronization: Booking Date <-> Drilling Start Date
   const set = (k, v) => {
     setForm(f => ({ ...f, [k]: v }))
     if (k === 'job_date') {
-      // Automatically sync Drilling Start Date & Completion Date to Booking Date
-      // unless the user explicitly customized them — never overwrite with today's date.
-      setMeasurements(m => ({
-        ...m,
-        ...(!startDateTouched ? { drillingStartDate: v } : {}),
-        ...(!completionDateTouched ? { completionDate: v } : {}),
-      }))
+      setMeasurements(m => ({ ...m, drillingStartDate: v }))
     }
   }
 
   function handleMeasurementsChange(next) {
     if (next.drillingStartDate !== measurements.drillingStartDate) {
-      setStartDateTouched(true)
-    }
-    if (next.completionDate !== measurements.completionDate) {
-      setCompletionDateTouched(true)
+      setForm(f => ({ ...f, job_date: next.drillingStartDate }))
     }
     setMeasurements(next)
   }
@@ -172,14 +162,14 @@ function AddBoewellForm({ onSave, onCancel, loading, customers, vehicles, driver
       if (!form.customer_mobile.trim() || form.customer_mobile.length < 10) { toast.error('Enter a valid 10-digit mobile number'); return }
       if (mobileExists) { toast.error('This mobile number already belongs to ' + mobileExists.name + '. Please select them from the list.'); return }
     }
-    if (!form.job_date) { toast.error('Booking date is required'); return }
+    const syncedDate = toDateInputValue(form.job_date) || toDateInputValue(measurements.drillingStartDate)
+    if (!syncedDate) { toast.error('Booking date is required'); return }
 
     let measurementFields = {
       total_depth_ft:      null,
       water_depth_ft:      null,
       casing_depth_ft:     null,
-      drilling_start_date: null,
-      completion_date:     null,
+      drilling_start_date: syncedDate,
       drilling_rate_mode:  'single',
       drilling_rate:       null,
       drilling_amount:     null,
@@ -191,26 +181,22 @@ function AddBoewellForm({ onSave, onCancel, loading, customers, vehicles, driver
     if (showMeasurements) {
       const mErr = validateMeasurements(measurements, { requireDepth: false })
       if (mErr) { toast.error(mErr); return }
-      const effectiveStart      = measurements.drillingStartDate || form.job_date || null
-      const effectiveCompletion = measurements.completionDate || form.job_date || null
       if (hasAnyMeasurementInput(measurements)) {
         measurementFields = buildMeasurementsPayload(
           {
             ...measurements,
-            drillingStartDate: effectiveStart || '',
-            completionDate:    effectiveCompletion || '',
+            drillingStartDate: syncedDate,
           },
           { includeNotes: false }
         )
-      } else {
-        measurementFields.drilling_start_date = effectiveStart
-        measurementFields.completion_date     = effectiveCompletion
       }
     }
 
     onSave({
       ...form,
       ...measurementFields,
+      job_date:            syncedDate,
+      drilling_start_date: syncedDate,
       driver_id:  form.driver_id  || null,
       vehicle_id: form.vehicle_id || null,
     })
@@ -484,6 +470,8 @@ export default function JobsPage() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['jobs'] })
       qc.invalidateQueries({ queryKey: ['jobs-all'] })
+      qc.invalidateQueries({ queryKey: ['jobs-report'] })
+      qc.invalidateQueries({ queryKey: ['customer-jobs'] })
       qc.invalidateQueries({ queryKey: ['vehicle-jobs'] })
       qc.invalidateQueries({ queryKey: ['vehicle-summary'] })
       qc.invalidateQueries({ queryKey: ['vehicles-summary'] })

@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect, useMemo } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 import { billingApi, customersApi, vehiclesApi, jobsApi, inventoryApi, invalidateInvoiceRelatedQueries } from '@/lib/api'
-import { formatCurrency, formatDate, formatDepth, todayLocalISO } from '@/lib/format'
+import { formatCurrency, formatDate, formatDepth, todayLocalISO, toDateInputValue } from '@/lib/format'
 import {
   buildInvoiceLineItemsFromJob,
   buildPersistedInvoiceLineItems,
@@ -96,12 +96,14 @@ function CreateInvoiceForm({ onSave, onCancel, loading, customers, vehicles, job
     // Build merged, deduplicated line items using authoritative data sources
     const items = buildLineItemsFromJob(job)
     setLineItems(items)
-    // Update form fields from job
+    // Synchronize invoice_date with the job's Booking Date / Drilling Start Date
+    const jobDate = toDateInputValue(job.job_date || job.drilling_start_date)
     setForm(f => ({
       ...f,
-      customer_id: f.customer_id || job.customer_id || '',
-      job_id: job.id,
-      vehicle_id: f.vehicle_id || job.vehicle_id || '',
+      customer_id:  f.customer_id || job.customer_id || '',
+      job_id:       job.id,
+      vehicle_id:   f.vehicle_id || job.vehicle_id || '',
+      invoice_date: jobDate || f.invoice_date,
     }))
   }
 

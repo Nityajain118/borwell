@@ -728,7 +728,7 @@ export function getJobCompletedDrillingFeet(job) {
  * Resolve the canonical date (YYYY-MM-DD) for filtering a borewell job's drilling feet.
  */
 export function getJobDrillingDate(job) {
-  const raw = job?.job_date || job?.completion_date || ''
+  const raw = job?.job_date || job?.drilling_start_date || job?.completion_date || ''
   return String(raw).slice(0, 10)
 }
 
