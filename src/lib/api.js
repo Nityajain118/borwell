@@ -2399,15 +2399,16 @@ export const dashboardApi = {
         ...calcCommission(inv),
       }))
       return ok({
-        vehicles:    store.vehicles    || [],
-        invoices:    enrichedInvoices,
-        fuelEntries: store.fuelEntries || [],
-        expenses:    store.expenses    || [],
-        payments:    store.payments    || [],
+        vehicles:      store.vehicles      || [],
+        invoices:      enrichedInvoices,
+        fuelEntries:   store.fuelEntries   || [],
+        expenses:      store.expenses      || [],
+        payments:      store.payments      || [],
+        ownerPayments: store.ownerPayments || [],
       })
     }
 
-    const [vehRes, invRes, fuelRes, expRes, payRes] = await Promise.all([
+    const [vehRes, invRes, fuelRes, expRes, payRes, ownerPayRes] = await Promise.all([
       supabase
         .from('vehicles')
         .select('id, name, reg_number, is_active')
@@ -2428,6 +2429,10 @@ export const dashboardApi = {
         .from('payments')
         .select('id, invoice_id, customer_id, payment_date, amount, payment_mode, payment_type, created_at')
         .order('payment_date', { ascending: false }),
+      supabase
+        .from('vehicle_owner_payments')
+        .select('*')
+        .order('payment_date', { ascending: false }),
     ])
 
     const firstError = vehRes.error || invRes.error || fuelRes.error || expRes.error || payRes.error
@@ -2438,12 +2443,19 @@ export const dashboardApi = {
       ...calcCommission(inv),
     }))
 
+    // vehicle_owner_payments is an optional migration table; tolerate cleanly if absent
+    if (ownerPayRes?.error) {
+      console.warn('[OverallAccounting] Failed to fetch vehicle_owner_payments:', ownerPayRes.error.message || ownerPayRes.error)
+    }
+    const ownerPayments = ownerPayRes?.error ? [] : (ownerPayRes?.data || [])
+
     return ok({
-      vehicles:    vehRes.data  || [],
-      invoices:    enrichedInvoices,
-      fuelEntries: fuelRes.data || [],
-      expenses:    (expRes.data || []).filter(e => !isDeletedExpense(e.description)),
-      payments:    payRes.data  || [],
+      vehicles:      vehRes.data  || [],
+      invoices:      enrichedInvoices,
+      fuelEntries:   fuelRes.data || [],
+      expenses:      (expRes.data || []).filter(e => !isDeletedExpense(e.description)),
+      payments:      payRes.data  || [],
+      ownerPayments,
     })
   },
 }
@@ -2623,6 +2635,12 @@ export const vehicleAccountingApi = {
   },
 
   getOwnerPayments: async (vehicleId) => {
+    if (DEMO_MODE) {
+      const list = (store.ownerPayments || [])
+        .filter(p => p.vehicle_id === vehicleId)
+        .sort((a, b) => String(b.payment_date || '').localeCompare(String(a.payment_date || '')))
+      return { data: list, error: null }
+    }
     try {
       const { data, error } = await supabase
         .from('vehicle_owner_payments')
@@ -2640,6 +2658,12 @@ export const vehicleAccountingApi = {
     const safe = {
       ...pickAllowedFields(data, ['vehicle_id', 'payment_date', 'payment_mode', 'notes']),
       amount: amt,
+    }
+    if (DEMO_MODE) {
+      if (!Array.isArray(store.ownerPayments)) store.ownerPayments = []
+      const row = { id: `op-${Date.now()}`, ...safe, created_at: new Date().toISOString() }
+      store.ownerPayments.unshift(row)
+      return ok(row)
     }
     return supabase.from('vehicle_owner_payments').insert(safe).select().single()
   },

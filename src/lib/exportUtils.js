@@ -30,9 +30,9 @@ export function buildCSVContent(rows = []) {
 
 export function downloadCSVFile(csvStr, filename) {
   const blob = new Blob(['\uFEFF' + csvStr], { type: 'text/csv;charset=utf-8' })
-  const url  = URL.createObjectURL(blob)
-  const a    = document.createElement('a')
-  a.href     = url
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
   a.download = filename
   document.body.appendChild(a)
   a.click()
@@ -67,7 +67,7 @@ export function buildOverallAccountingCSV(accounting, meta = {}) {
 
   // Section 1: Summary Metrics
   out.push(['SUMMARY METRICS'])
-  out.push(['Total Job Revenue (INR)', 'Co. Share After Cost (INR)', 'Payments Received (INR)', 'Outstanding Amount (INR)', 'Total Fuel Expense (INR)', 'Labor & Wages (INR)', 'Other Expenses (INR)', hasOpeningBalance ? 'Closing Balance (INR)' : 'Net Profit (INR)'])
+  out.push(['Total Job Revenue (INR)', 'Co. Share After Cost (INR)', 'Payments Received (INR)', 'Outstanding Amount (INR)', 'Total Fuel Expense (INR)', 'Labor & Wages (INR)', 'Total Cash / Owner Payments (INR)', hasOpeningBalance ? 'Closing Balance (INR)' : 'Net Profit (INR)'])
   out.push([
     totals.totalJobRevenue ?? 0,
     totals.totalCompanyShare ?? 0,
@@ -75,7 +75,7 @@ export function buildOverallAccountingCSV(accounting, meta = {}) {
     totals.outstandingAmount ?? 0,
     totals.totalFuel ?? 0,
     totals.totalLaborExpenses ?? 0,
-    totals.totalOtherExpenses ?? 0,
+    totals.totalCashPayments ?? 0,
     hasOpeningBalance ? closingBalance : (totals.netProfit ?? 0),
   ])
   out.push([])
@@ -96,7 +96,7 @@ export function buildOverallAccountingCSV(accounting, meta = {}) {
   out.push([
     'S.No.', 'Date', 'Vehicle', 'Particulars', 'Customer / Village', 'Invoice / Ref',
     'Job Amount', 'Only Commission', 'Material / Pipe Share', 'Co. Share After Cost', 'Owner Share',
-    'Fuel Expense', 'Labor Expense', 'Other Expense', 'Balance',
+    'Fuel Expense', 'Labor Expense', 'Cash', 'Balance',
   ])
 
   if (hasOpeningBalance && meta.sortOrder !== 'desc') {
@@ -106,10 +106,12 @@ export function buildOverallAccountingCSV(accounting, meta = {}) {
   rows.forEach((r, idx) => {
     const particulars = r.particularsSub ? `${r.particulars} (${r.particularsSub})` : r.particulars
     const party = r.partySub ? `${r.party} — ${r.partySub}` : r.party
+    const dateWithTime = r.time ? `${r.date || ''} ${r.time}`.trim() : (r.date || '')
+    const vehicleLabel = r.vehicleReg ? `${r.vehicleName || 'General'} (${r.vehicleReg})` : (r.vehicleName || 'General')
     out.push([
       idx + 1,
-      r.date || '',
-      r.vehicleName || 'General',
+      dateWithTime,
+      vehicleLabel,
       particulars || '',
       party || '—',
       r.reference || '—',
@@ -120,7 +122,7 @@ export function buildOverallAccountingCSV(accounting, meta = {}) {
       fmtNumOrDash(r.ownerShare),
       fmtNumOrDash(r.fuelExpense),
       fmtNumOrDash(r.laborExpense),
-      fmtNumOrDash(r.otherExpense),
+      fmtNumOrDash(r.cashPayment),
       r.balance ?? 0,
     ])
   })
@@ -138,7 +140,7 @@ export function buildOverallAccountingCSV(accounting, meta = {}) {
     totals.totalOwnerShare ?? 0,
     totals.totalFuel ?? 0,
     totals.totalLaborExpenses ?? 0,
-    totals.totalOtherExpenses ?? 0,
+    totals.totalCashPayments ?? 0,
     closingBalance,
   ])
 
@@ -166,7 +168,7 @@ export function buildVehicleSummaryCSV(accounting, meta = {}) {
   out.push([
     'Vehicle', 'Registration No.', 'Total Jobs', 'Job Revenue (INR)',
     'Co. Share After Cost (INR)', 'Fuel Expense (INR)', 'Fuel Qty (L)',
-    'Labor Expense (INR)', 'Other Expense (INR)', 'Net Profit (INR)',
+    'Labor Expense (INR)', 'Cash / Owner Payments (INR)', 'Net Profit (INR)',
   ])
 
   for (const v of vehicleRows) {
@@ -179,7 +181,7 @@ export function buildVehicleSummaryCSV(accounting, meta = {}) {
       v.fuelExpense,
       v.fuelLitres,
       v.laborExpense,
-      v.otherExpense,
+      v.cashPayments ?? 0,
       v.netProfit,
     ])
   }
@@ -194,7 +196,7 @@ export function buildVehicleSummaryCSV(accounting, meta = {}) {
       generalRow.fuelExpense,
       generalRow.fuelLitres,
       generalRow.laborExpense,
-      generalRow.otherExpense,
+      generalRow.cashPayments ?? 0,
       generalRow.netProfit,
     ])
   }
@@ -208,7 +210,7 @@ export function buildVehicleSummaryCSV(accounting, meta = {}) {
     grandTotal.fuelExpense ?? 0,
     accounting?.totals?.totalLitres ?? 0,
     grandTotal.laborExpense ?? 0,
-    grandTotal.otherExpense ?? 0,
+    grandTotal.cashPayments ?? 0,
     grandTotal.netProfit ?? 0,
   ])
 

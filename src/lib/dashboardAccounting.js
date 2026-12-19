@@ -2,8 +2,8 @@
 //  DASHBOARD OVERALL ACCOUNTING & VEHICLE-WISE SUMMARY ENGINE
 //  Single source of truth for multi-vehicle consolidated accounting:
 //    - Combines ALL vehicles' Borewell Jobs, Fuel Entries, Labor & Wages,
-//      and Other Expenses (plus General/non-vehicle business expenses) into
-//      one traditional chronological ledger and one Vehicle-wise Summary table.
+//      and Vehicle Owner Payments (Cash) into one traditional chronological
+//      ledger and one Vehicle-wise Summary table.
 //
 //  Accounting Rules (matching existing Dashboard Overview & Vehicle Accounting):
 //    - Job Revenue (Billing)          = sum(invoice.final_amount)
@@ -11,16 +11,17 @@
 //    - Owner Share                    = Vehicle Owner's 90% service share (NEVER company income)
 //    - Payments Received              = Actual customer payments recorded in `payments`
 //    - Outstanding                    = max(0, cumulative billing - cumulative payments)
-//    - Expense Buckets                = Fuel (fuel_entries) + Labor & Wages + Other (expenses)
-//                                       (income-marker rows excluded; zero double counting)
-//    - Net Profit / Remaining         = Total Job Revenue - Fuel - Labor & Wages - Other Expenses
+//    - Outflow Buckets                = Fuel (fuel_entries) + Labor & Wages (expenses) + Cash (vehicle_owner_payments)
+//                                       (unrelated other expenses are NOT treated as owner payments; zero double counting)
+//    - Net Profit / Remaining         = Total Job Revenue - Fuel - Labor & Wages - Cash (Owner Payments)
 //                                       (Co. Share After Cost is kept separate as agency profit)
 //    - Running Balance                = Chronological (oldest -> newest) across full history,
 //                                       with Opening Balance (B/F) for date-filtered views.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { isIncomeMarkerExpense, isDeletedExpense, getCompanyShareAfterCost } from './api'
-import { detectFuelKind, stripFuelTypeTag } from './vehicleFullAccounting'
+import { detectFuelKind, stripFuelTypeTag, formatPaymentModeLabel } from './vehicleFullAccounting'
+import { formatTime } from './format'
 
 function round2(n) {
   return Number((Number(n || 0)).toFixed(2))
@@ -33,14 +34,7 @@ function fmtLitres(n) {
 }
 
 function fmtMode(mode) {
-  if (!mode) return null
-  const m = String(mode).toLowerCase()
-  if (m === 'upi') return 'UPI'
-  if (m === 'bank_transfer') return 'Bank'
-  if (m === 'cheque') return 'Cheque'
-  if (m === 'credit') return 'Credit'
-  if (m === 'other') return 'Other'
-  return 'Cash'
+  return formatPaymentModeLabel(mode)
 }
 
 /**
@@ -79,7 +73,8 @@ function makeVehicleBucket(id, name, regNumber = null, isActive = true, isGenera
     dieselLitres:  0,
     petrolLitres:  0,
     laborExpense:  0,
-    otherExpense:  0,
+    cashPayments:  0,
+    cashPaymentCount: 0,
     totalExpenses: 0,
     netProfit:     0,
   }
@@ -89,16 +84,17 @@ function makeVehicleBucket(id, name, regNumber = null, isActive = true, isGenera
  * Build both the consolidated Overall Accounting ledger and the Vehicle-wise Summary
  * from the exact same normalized dataset so all totals reconcile to the exact rupee.
  *
- * @param {Object} data    - { vehicles, invoices, fuelEntries, expenses, payments }
+ * @param {Object} data    - { vehicles, invoices, fuelEntries, expenses, payments, ownerPayments }
  * @param {Object} options - { from: string|null, to: string|null, sortOrder: 'asc'|'desc' }
  */
 export function buildOverallAccounting(data = {}, options = {}) {
   const {
-    vehicles    = [],
-    invoices    = [],
-    fuelEntries = [],
-    expenses    = [],
-    payments    = [],
+    vehicles      = [],
+    invoices      = [],
+    fuelEntries   = [],
+    expenses      = [],
+    payments      = [],
+    ownerPayments = [],
   } = data || {}
 
   const { from = null, to = null, sortOrder = 'asc' } = options || {}
@@ -164,6 +160,7 @@ export function buildOverallAccounting(data = {}, options = {}) {
     rawRows.push({
       id:             key,
       date:           invDate,
+      time:           '',
       created_at:     inv.created_at || '',
       sortWeight:     0,
       sourceType:     'job',
@@ -187,7 +184,7 @@ export function buildOverallAccounting(data = {}, options = {}) {
       ownerShare,
       fuelExpense:    null,
       laborExpense:   null,
-      otherExpense:   null,
+      cashPayment:    null,
       delta:          jobAmount,
       fuelKind:       null,
       litres:         0,
@@ -226,6 +223,7 @@ export function buildOverallAccounting(data = {}, options = {}) {
     rawRows.push({
       id:             key,
       date:           String(f.entry_date || '').slice(0, 10),
+      time:           '',
       created_at:     f.created_at || '',
       sortWeight:     1,
       sourceType:     'fuel',
@@ -245,37 +243,39 @@ export function buildOverallAccounting(data = {}, options = {}) {
       ownerShare:     null,
       fuelExpense:    amt,
       laborExpense:   null,
-      otherExpense:   null,
+      cashPayment:    null,
       delta:          -amt,
       fuelKind:       kind,
       litres:         Number.isFinite(qty) && qty > 0 ? qty : 0,
     })
   }
 
-  // 3. Expenses (Labor & Wages vs Other Expenses — vehicle-linked AND general business expenses)
+  // 3. Labor & Wages Expenses ONLY (unrelated other expenses are NOT treated as vehicle owner payments)
   for (const e of (expenses || [])) {
     if (!e || !e.id) continue
     if (isDeletedExpense(e.description) || isIncomeMarkerExpense(e.description)) continue
+    const bucket = classifyExpenseBucket(e)
+    if (bucket !== 'labor') continue
     const key = `exp_${e.id}`
     if (seenIds.has(key)) continue
     seenIds.add(key)
 
     const veh     = resolveVehicle(e.vehicle_id || null, e.vehicles)
     const amt     = Number(e.amount || 0)
-    const bucket  = classifyExpenseBucket(e)
     const catName = e.expense_categories?.name ? String(e.expense_categories.name).trim() : null
     const desc    = e.description ? String(e.description).trim() : null
 
     rawRows.push({
       id:             key,
       date:           String(e.expense_date || '').slice(0, 10),
+      time:           '',
       created_at:     e.created_at || '',
-      sortWeight:     bucket === 'labor' ? 2 : 3,
-      sourceType:     bucket === 'labor' ? 'labor' : 'expense',
+      sortWeight:     2,
+      sourceType:     'labor',
       vehicleId:      veh ? veh.id : null,
       vehicleName:    veh ? veh.name : 'General',
       vehicleReg:     veh ? veh.reg_number : null,
-      particulars:    catName || (bucket === 'labor' ? 'Labor & Wages' : 'Other Expense'),
+      particulars:    catName || 'Labor & Wages',
       particularsSub: desc && desc !== catName ? desc : null,
       party:          '—',
       partySub:       null,
@@ -287,8 +287,51 @@ export function buildOverallAccounting(data = {}, options = {}) {
       coShare:        null,
       ownerShare:     null,
       fuelExpense:    null,
-      laborExpense:   bucket === 'labor' ? amt : null,
-      otherExpense:   bucket === 'other' ? amt : null,
+      laborExpense:   amt,
+      cashPayment:    null,
+      delta:          -amt,
+      fuelKind:       null,
+      litres:         0,
+    })
+  }
+
+  // 4. Vehicle Owner Payments (Cash entries across ALL vehicles — historical + newly recorded)
+  for (const p of (ownerPayments || [])) {
+    if (!p || !p.id) continue
+    if (!('payment_date' in p) && 'expense_date' in p) continue
+    const key = `owner_pay_${p.id}`
+    if (seenIds.has(key)) continue
+    seenIds.add(key)
+
+    const amt = Number(p.amount || 0)
+    if (!Number.isFinite(amt) || amt <= 0) continue
+    const veh      = resolveVehicle(p.vehicle_id || null, p.vehicles)
+    const noteText = p.notes ? String(p.notes).trim() : ''
+
+    rawRows.push({
+      id:             key,
+      date:           String(p.payment_date || '').slice(0, 10),
+      time:           formatTime(p.created_at),
+      created_at:     p.created_at || '',
+      sortWeight:     3,
+      sourceType:     'owner_payment',
+      vehicleId:      veh ? veh.id : null,
+      vehicleName:    veh ? veh.name : 'General',
+      vehicleReg:     veh ? veh.reg_number : null,
+      particulars:    'Owner Payment',
+      particularsSub: 'Cash Entry',
+      party:          noteText || '—',
+      partySub:       null,
+      reference:      fmtMode(p.payment_mode) || 'Cash',
+      isInvoiceRef:   false,
+      jobAmount:      null,
+      svcComm:        null,
+      pipeShare:      null,
+      coShare:        null,
+      ownerShare:     null,
+      fuelExpense:    null,
+      laborExpense:   null,
+      cashPayment:    amt,
       delta:          -amt,
       fuelKind:       null,
       litres:         0,
@@ -396,8 +439,8 @@ export function buildOverallAccounting(data = {}, options = {}) {
   let fuelEntryCount          = 0
   let totalLaborExpenses      = 0
   let laborEntryCount         = 0
-  let totalOtherExpenses      = 0
-  let otherEntryCount         = 0
+  let totalCashPayments       = 0
+  let cashPaymentCount        = 0
 
   const fuelBreakdown = {
     diesel:      { entries: 0, litres: 0, amount: 0 },
@@ -452,10 +495,11 @@ export function buildOverallAccounting(data = {}, options = {}) {
       totalLaborExpenses += r.laborExpense
       laborEntryCount++
       vb.laborExpense += r.laborExpense
-    } else if (r.sourceType === 'expense') {
-      totalOtherExpenses += r.otherExpense
-      otherEntryCount++
-      vb.otherExpense += r.otherExpense
+    } else if (r.sourceType === 'owner_payment') {
+      totalCashPayments += r.cashPayment
+      cashPaymentCount++
+      vb.cashPayments += r.cashPayment
+      vb.cashPaymentCount++
     }
   }
 
@@ -471,8 +515,8 @@ export function buildOverallAccounting(data = {}, options = {}) {
     const fuelExpense        = round2(b.fuelExpense)
     const fuelLitres         = round2(b.fuelLitres)
     const laborExpense       = round2(b.laborExpense)
-    const otherExpense       = round2(b.otherExpense)
-    const totalExpenses      = round2(fuelExpense + laborExpense + otherExpense)
+    const cashPayments       = round2(b.cashPayments)
+    const totalExpenses      = round2(fuelExpense + laborExpense + cashPayments)
     const netProfit          = round2(jobRevenue - totalExpenses)
     return {
       ...b,
@@ -490,7 +534,8 @@ export function buildOverallAccounting(data = {}, options = {}) {
       dieselLitres: round2(b.dieselLitres),
       petrolLitres: round2(b.petrolLitres),
       laborExpense,
-      otherExpense,
+      cashPayments,
+      cashPaymentCount: b.cashPaymentCount || 0,
       totalExpenses,
       netProfit,
     }
@@ -502,7 +547,7 @@ export function buildOverallAccounting(data = {}, options = {}) {
 
   const generalRow = generalBucket.txCount > 0 ? finalizeBucket(generalBucket) : null
 
-  const totalExpenses   = round2(totalFuel + totalLaborExpenses + totalOtherExpenses)
+  const totalExpenses   = round2(totalFuel + totalLaborExpenses + totalCashPayments)
   const periodNetProfit = round2(totalJobRevenue - totalExpenses)
   const closingBalance  = round2(openingBalance + periodNetProfit)
 
@@ -573,8 +618,8 @@ export function buildOverallAccounting(data = {}, options = {}) {
     totalLitres,
     totalLaborExpenses:         round2(totalLaborExpenses),
     laborEntryCount,
-    totalOtherExpenses:         round2(totalOtherExpenses),
-    otherEntryCount,
+    totalCashPayments:          round2(totalCashPayments),
+    cashPaymentCount,
     totalExpenses,
     netProfit:                  periodNetProfit,
     closingBalance,
@@ -589,7 +634,8 @@ export function buildOverallAccounting(data = {}, options = {}) {
     materialProfit:     totals.totalMaterialProfit,
     fuelExpense:        totals.totalFuel,
     laborExpense:       totals.totalLaborExpenses,
-    otherExpense:       totals.totalOtherExpenses,
+    cashPayments:       totals.totalCashPayments,
+    cashPaymentCount:   totals.cashPaymentCount,
     totalExpenses:      totals.totalExpenses,
     netProfit:          totals.netProfit,
   }

@@ -96,7 +96,7 @@ export default function Dashboard() {
     queryFn: async () => {
       const res = await dashboardApi.getOverallAccountingData()
       if (res?.error) throw res.error
-      return res?.data || { vehicles: [], invoices: [], fuelEntries: [], expenses: [], payments: [] }
+      return res?.data || { vehicles: [], invoices: [], fuelEntries: [], expenses: [], payments: [], ownerPayments: [] }
     },
     enabled: activeTab !== 'overview',
     refetchInterval: 30000,

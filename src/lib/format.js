@@ -34,6 +34,22 @@ export function formatDate(dateStr) {
   })
 }
 
+// Format actual time (e.g. "02:15 pm") from a full ISO timestamp.
+// Returns '' for date-only strings (YYYY-MM-DD) or missing values so time is never fabricated.
+export function formatTime(timestampStr) {
+  if (!timestampStr) return ''
+  const s = String(timestampStr).trim()
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return ''
+  if (!/[T ]\d{2}:\d{2}/.test(s)) return ''
+  const d = new Date(s)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toLocaleTimeString('en-IN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  })
+}
+
 export function formatNumber(n) {
   if (n === null || n === undefined) return '0'
   return new Intl.NumberFormat('en-IN').format(Number(n))

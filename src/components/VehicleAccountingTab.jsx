@@ -490,15 +490,15 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
     }
   }, [invoices, filtFuel, filtExp, ownerPayments])
 
-  // Consolidated Traditional Full Accounting (computes chronological running balance & Opening Balance B/F)
+  // Consolidated Traditional Full Accounting (Jobs + Fuel + Vehicle Owner Cash Payments)
   const fullAccounting = useMemo(() => {
     const sourceInvoices = (from || to) && allTimeInvoices.length > 0 ? allTimeInvoices : invoices
-    return buildVehicleFullAccounting(sourceInvoices, fuelEntries, expenses, {
+    return buildVehicleFullAccounting(sourceInvoices, fuelEntries, ownerPayments, {
       from,
       to,
       sortOrder: fullSortOrder,
     })
-  }, [allTimeInvoices, invoices, fuelEntries, expenses, from, to, fullSortOrder])
+  }, [allTimeInvoices, invoices, fuelEntries, ownerPayments, from, to, fullSortOrder])
 
   // Sync active filtered accounting summary with the top summary cards
   useEffect(() => {
@@ -779,7 +779,7 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
           )}
         </TabsContent>
 
-        {/* FULL ACCOUNTING — Traditional Columnar Ledger (Jobs + Fuel + Other Expenses) */}
+        {/* FULL ACCOUNTING — Traditional Columnar Ledger (Jobs + Fuel + Cash / Owner Payments) */}
         <TabsContent value="full" className="mt-4 space-y-4">
           {/* Minimal Financial Summary Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
@@ -813,10 +813,10 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
             </Card>
             <Card>
               <CardContent className="p-3">
-                <p className="text-xs text-muted-foreground leading-tight mb-1">Other Expenses</p>
-                <p className="text-base font-bold text-red-500">{formatCurrency(fullAccounting.totals.totalOtherExpenses)}</p>
+                <p className="text-xs text-muted-foreground leading-tight mb-1">Total Cash / Owner Payments</p>
+                <p className="text-base font-bold text-purple-600 dark:text-purple-400">{formatCurrency(fullAccounting.totals.totalCashPayments)}</p>
                 <p className="text-[11px] text-muted-foreground mt-0.5">
-                  Total Exp: {formatCurrency(fullAccounting.totals.totalExpenses)}
+                  {fullAccounting.totals.cashPaymentCount} {fullAccounting.totals.cashPaymentCount === 1 ? 'payment' : 'payments'} · Rem: {formatCurrency(summary.remaining)}
                 </p>
               </CardContent>
             </Card>
@@ -831,7 +831,7 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                 <p className="text-[11px] text-muted-foreground mt-0.5">
                   {fullAccounting.hasOpeningBalance
                     ? `B/F ${formatCurrency(fullAccounting.openingBalance)} · Period ${formatCurrency(fullAccounting.totals.netProfit)}`
-                    : 'Total Job Revenue − Fuel & Other Exp.'}
+                    : 'Total Job Revenue − Fuel & Cash'}
                 </p>
               </CardContent>
             </Card>
@@ -919,7 +919,7 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                     `कंपनी हिस्सा (लागत बाद): ${formatCurrency(fullAccounting.totals.totalCompanyShare)}`,
                     `वाहन मालिक हिस्सा: ${formatCurrency(fullAccounting.totals.totalOwnerShare)}`,
                     `कुल ईंधन खर्च: ${formatCurrency(fullAccounting.totals.totalFuel)} (${fullAccounting.totals.totalLitres} L)`,
-                    `अन्य खर्च: ${formatCurrency(fullAccounting.totals.totalOtherExpenses)}`,
+                    `कुल नकद / मालिक भुगतान (Cash): ${formatCurrency(fullAccounting.totals.totalCashPayments)} (${fullAccounting.totals.cashPaymentCount})`,
                     `${fullAccounting.hasOpeningBalance ? 'अंतिम शेष राशि' : 'शुद्ध लाभ / शेष'}: ${formatCurrency(fullAccounting.closingBalance)}`,
                   ],
                 }}
@@ -948,7 +948,7 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                     <th className="text-right px-1 xl:px-1.5 py-2 font-medium text-green-600 dark:text-green-400 whitespace-nowrap">Co. Share After Cost</th>
                     <th className="text-right px-1 xl:px-1.5 py-2 font-medium text-orange-400 whitespace-nowrap">Owner Share</th>
                     <th className="text-right px-1 xl:px-1.5 py-2 font-medium text-red-500 whitespace-nowrap">Fuel Exp.</th>
-                    <th className="text-right px-1 xl:px-1.5 py-2 font-medium text-red-500 whitespace-nowrap">Other Exp.</th>
+                    <th className="text-right px-1 xl:px-1.5 py-2 font-medium text-purple-600 dark:text-purple-400 whitespace-nowrap">Cash</th>
                     <th className="text-right px-1 xl:px-1.5 py-2 font-medium whitespace-nowrap">Balance</th>
                     <th className="px-1 py-2 w-6"></th>
                   </tr>
@@ -979,14 +979,19 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                         onClick={isJobExpandable ? () => setExpandedFull(isRowExpanded ? null : row.id) : undefined}
                       >
                         <td className="px-1 xl:px-1.5 py-2 text-center text-muted-foreground">{idx + 1}</td>
-                        <td className="px-1 xl:px-1.5 py-2 text-muted-foreground whitespace-nowrap">{formatDate(row.date)}</td>
+                        <td className="px-1 xl:px-1.5 py-2 text-muted-foreground whitespace-nowrap">
+                          <div>{formatDate(row.date)}</div>
+                          {row.time && (
+                            <div className="text-[10px] text-muted-foreground/80 leading-tight">{row.time}</div>
+                          )}
+                        </td>
                         <td className="px-1 xl:px-1.5 py-2 max-w-[115px] break-words">
                           <div className={`font-medium leading-tight ${
                             row.sourceType === 'job'
                               ? 'text-foreground'
                               : row.sourceType === 'fuel'
                                 ? 'text-orange-600 dark:text-orange-400'
-                                : 'text-red-600 dark:text-red-400'
+                                : 'text-purple-600 dark:text-purple-400'
                           }`}>
                             {row.particulars}
                           </div>
@@ -1026,8 +1031,8 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                         <td className="px-1 xl:px-1.5 py-2 text-right font-semibold text-red-500 whitespace-nowrap">
                           {row.fuelExpense != null ? formatCurrency(row.fuelExpense) : <span className="text-muted-foreground font-normal">—</span>}
                         </td>
-                        <td className="px-1 xl:px-1.5 py-2 text-right font-semibold text-red-500 whitespace-nowrap">
-                          {row.otherExpense != null ? formatCurrency(row.otherExpense) : <span className="text-muted-foreground font-normal">—</span>}
+                        <td className="px-1 xl:px-1.5 py-2 text-right font-semibold text-purple-600 dark:text-purple-400 whitespace-nowrap">
+                          {row.cashPayment != null ? formatCurrency(row.cashPayment) : <span className="text-muted-foreground font-normal">—</span>}
                         </td>
                         <td className={`px-1 xl:px-1.5 py-2 text-right font-bold whitespace-nowrap ${row.balance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
                           {formatCurrency(row.balance)}
@@ -1071,7 +1076,7 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
                     <td className={`px-1 xl:px-1.5 py-2.5 text-right whitespace-nowrap ${fullAccounting.totals.totalCompanyShare >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>{formatCurrency(fullAccounting.totals.totalCompanyShare)}</td>
                     <td className="px-1 xl:px-1.5 py-2.5 text-right text-orange-400 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalOwnerShare)}</td>
                     <td className="px-1 xl:px-1.5 py-2.5 text-right text-red-500 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalFuel)}</td>
-                    <td className="px-1 xl:px-1.5 py-2.5 text-right text-red-500 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalOtherExpenses)}</td>
+                    <td className="px-1 xl:px-1.5 py-2.5 text-right text-purple-600 dark:text-purple-400 whitespace-nowrap">{formatCurrency(fullAccounting.totals.totalCashPayments)}</td>
                     <td className={`px-1 xl:px-1.5 py-2.5 text-right whitespace-nowrap ${fullAccounting.closingBalance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
                       {formatCurrency(fullAccounting.closingBalance)}
                     </td>
@@ -1178,6 +1183,8 @@ export default function VehicleAccountingTab({ vehicleId, vehicleName, vehicleRe
           onSuccess={()=>{
             setShowPayment(false)
             qc.invalidateQueries({queryKey:['vehicle-owner-payments',vehicleId]})
+            qc.invalidateQueries({queryKey:['dashboard-summary']})
+            qc.invalidateQueries({queryKey:['vehicle-summary',vehicleId]})
             toast.success('Payment recorded!')
           }}
         />

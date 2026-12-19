@@ -5,21 +5,22 @@
 //                                   Co. Share After Cost (eligible net KB income after material cost),
 //                                   Owner Share (pass-through)
 //    2. Vehicle Fuel entries     -> Fuel Expense column (Diesel / Petrol / Fuel + litres + rate + pump)
-//    3. Other Vehicle Expenses   -> Other Expense column (excluding income-marker rows)
+//    3. Vehicle Owner Payments   -> Cash column (from `vehicle_owner_payments` via Record Owner Payment)
 //
 //  Accounting Rules:
 //    - Co. Share After Cost (separate metric) = Only Commission (Net) + Material / Pipe Share (Actual Margin)
 //    - Job Revenue added to Running Balance   = Total Job Revenue (invoice.final_amount)
-//    - Expenses deducted from Running Balance = Fuel Expense + Other Expense
+//    - Outflows deducted from Running Balance = Fuel Expense + Cash (Owner Payments)
 //    - Running Balance is ALWAYS calculated chronologically (oldest -> newest) across
 //      the full history first, so date-filtered views have an exact Opening Balance (B/F)
 //      and exact historical per-row balances regardless of ascending/descending display order.
-//    - Period Net Profit / Remaining = Total Job Revenue - Total Fuel Expense - Other Expenses
+//    - Period Net Profit / Remaining = Total Job Revenue - Total Fuel Expense - Total Cash (Owner Payments)
 //    - Closing Balance               = Opening Balance + Period Net Profit
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { isIncomeMarkerExpense, isDeletedExpense, getCompanyShareAfterCost } from './api'
+import { getCompanyShareAfterCost } from './api'
 import { extractJobDepthRate } from './drilling'
+import { formatTime } from './format'
 
 /**
  * Classify fuel entry into Diesel, Petrol, or unspecified Fuel based on actual
@@ -58,30 +59,35 @@ function fmtLitres(n) {
   return `${Number(v.toFixed(2))} L`
 }
 
-function fmtMode(mode) {
+export function formatPaymentModeLabel(mode) {
   if (!mode) return null
-  const m = String(mode).toLowerCase()
+  const m = String(mode).toLowerCase().trim()
   if (m === 'upi') return 'UPI'
-  if (m === 'bank_transfer') return 'Bank'
+  if (m === 'bank_transfer' || m === 'bank') return 'Bank Transfer'
   if (m === 'cheque') return 'Cheque'
   if (m === 'credit') return 'Credit'
   if (m === 'other') return 'Other'
-  return 'Cash'
+  if (m === 'cash') return 'Cash'
+  return String(mode).replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
+}
+
+function fmtMode(mode) {
+  return formatPaymentModeLabel(mode)
 }
 
 /**
  * Build the traditional chronological Full Accounting ledger for one vehicle.
  * Pass ALL-TIME arrays for the selected vehicle along with optional `{ from, to, sortOrder }`.
  *
- * @param {Array} allInvoices    - All-time enriched invoices for this vehicle
- * @param {Array} allFuelEntries - All-time fuel_entries for this vehicle
- * @param {Array} allExpenses    - All-time expenses for this vehicle
- * @param {Object} [options]     - { from: string|null, to: string|null, sortOrder: 'asc'|'desc' }
+ * @param {Array} allInvoices       - All-time enriched invoices for this vehicle
+ * @param {Array} allFuelEntries    - All-time fuel_entries for this vehicle
+ * @param {Array} allOwnerPayments  - All-time vehicle_owner_payments for this vehicle (Cash entries)
+ * @param {Object} [options]        - { from: string|null, to: string|null, sortOrder: 'asc'|'desc' }
  */
 export function buildVehicleFullAccounting(
   allInvoices = [],
   allFuelEntries = [],
-  allExpenses = [],
+  allOwnerPayments = [],
   options = {}
 ) {
   const { from = null, to = null, sortOrder = 'asc' } = options || {}
@@ -107,8 +113,9 @@ export function buildVehicleFullAccounting(
     rawRows.push({
       id:             key,
       date:           String(inv.invoice_date || '').slice(0, 10),
+      time:           '',
       created_at:     inv.created_at || '',
-      sortWeight:     0, // Jobs before fuel/expenses on same date
+      sortWeight:     0, // Jobs before fuel/owner payments on same date
       sourceType:     'job',
       particulars:    'Borewell Job',
       particularsSub: null,
@@ -128,8 +135,8 @@ export function buildVehicleFullAccounting(
       hasCustomMaterialCosts: Boolean(inv.hasCustomMaterialCosts),
       ownerShare,
       fuelExpense:    null,
-      otherExpense:   null,
-      // Balance impact (Total Job Revenue; Fuel & Other Expenses deducted separately from Job Revenue, never from Co. Share After Cost)
+      cashPayment:    null,
+      // Balance impact (Total Job Revenue; Fuel & Owner Cash Payments deducted separately, never from Co. Share After Cost)
       delta:          jobAmount,
       // Fuel meta
       fuelKind:       null,
@@ -168,6 +175,7 @@ export function buildVehicleFullAccounting(
     rawRows.push({
       id:             key,
       date:           String(f.entry_date || '').slice(0, 10),
+      time:           '',
       created_at:     f.created_at || '',
       sortWeight:     1,
       sourceType:     'fuel',
@@ -184,7 +192,7 @@ export function buildVehicleFullAccounting(
       coShare:        null,
       ownerShare:     null,
       fuelExpense:    amt,
-      otherExpense:   null,
+      cashPayment:    null,
       delta:          -amt,
       fuelKind:       kind,
       litres:         Number.isFinite(qty) && qty > 0 ? qty : 0,
@@ -192,29 +200,32 @@ export function buildVehicleFullAccounting(
     })
   }
 
-  // 3. Other Vehicle Expenses (excluding income-marker rows)
-  for (const e of (allExpenses || [])) {
-    if (!e || !e.id) continue
-    if (isDeletedExpense(e.description) || isIncomeMarkerExpense(e.description)) continue
-    const key = `exp_${e.id}`
+  // 3. Vehicle Owner Payments (Cash entries recorded via Record Owner Payment)
+  //    Strictly reads `vehicle_owner_payments` rows — unrelated expenses are never treated as Cash.
+  for (const p of (allOwnerPayments || [])) {
+    if (!p || !p.id) continue
+    // Safety guard: ignore unrelated `expenses` rows if passed accidentally
+    if (!('payment_date' in p) && 'expense_date' in p) continue
+    const key = `owner_pay_${p.id}`
     if (seenIds.has(key)) continue
     seenIds.add(key)
 
-    const amt = Number(e.amount || 0)
-    const catName = e.expense_categories?.name ? String(e.expense_categories.name).trim() : null
-    const desc    = e.description ? String(e.description).trim() : null
+    const amt = Number(p.amount || 0)
+    if (!Number.isFinite(amt) || amt <= 0) continue
+    const noteText = p.notes ? String(p.notes).trim() : ''
 
     rawRows.push({
       id:             key,
-      date:           String(e.expense_date || '').slice(0, 10),
-      created_at:     e.created_at || '',
+      date:           String(p.payment_date || '').slice(0, 10),
+      time:           formatTime(p.created_at),
+      created_at:     p.created_at || '',
       sortWeight:     2,
-      sourceType:     'expense',
-      particulars:    catName || 'Other Expense',
-      particularsSub: desc && desc !== catName ? desc : null,
-      party:          '—',
+      sourceType:     'owner_payment',
+      particulars:    'Owner Payment',
+      particularsSub: 'Cash Entry',
+      party:          noteText || '—',
       partySub:       null,
-      reference:      fmtMode(e.payment_mode) || '—',
+      reference:      fmtMode(p.payment_mode) || 'Cash',
       isInvoiceRef:   false,
       depthRate:      null,
       jobAmount:      null,
@@ -223,7 +234,7 @@ export function buildVehicleFullAccounting(
       coShare:        null,
       ownerShare:     null,
       fuelExpense:    null,
-      otherExpense:   amt,
+      cashPayment:    amt,
       delta:          -amt,
       fuelKind:       null,
       litres:         0,
@@ -276,7 +287,8 @@ export function buildVehicleFullAccounting(
   let hasCustomMaterialCosts  = false
   let totalOwnerShare         = 0
   let totalFuel               = 0
-  let totalOtherExpenses      = 0
+  let totalCashPayments       = 0
+  let cashPaymentCount        = 0
   let fuelEntryCount          = 0
   let dieselLitres            = 0
   let petrolLitres            = 0
@@ -301,10 +313,14 @@ export function buildVehicleFullAccounting(
       else if (r.fuelKind === 'petrol') petrolLitres += r.litres
       else unspecifiedLitres += r.litres
     }
-    if (r.otherExpense != null) totalOtherExpenses += r.otherExpense
+    if (r.cashPayment  != null) {
+      totalCashPayments += r.cashPayment
+      cashPaymentCount++
+    }
   }
 
-  const totalExpenses   = Number((totalFuel + totalOtherExpenses).toFixed(2))
+  totalCashPayments     = Number(totalCashPayments.toFixed(2))
+  const totalExpenses   = Number((totalFuel + totalCashPayments).toFixed(2))
   const periodNetProfit = Number((totalJobRevenue - totalExpenses).toFixed(2))
   const closingBalance  = Number((openingBalance + periodNetProfit).toFixed(2))
   const totalLitres     = Number((dieselLitres + petrolLitres + unspecifiedLitres).toFixed(2))
@@ -331,7 +347,8 @@ export function buildVehicleFullAccounting(
       hasCustomMaterialCosts,
       totalOwnerShare:         Number(totalOwnerShare.toFixed(2)),
       totalFuel:               Number(totalFuel.toFixed(2)),
-      totalOtherExpenses:      Number(totalOtherExpenses.toFixed(2)),
+      totalCashPayments,
+      cashPaymentCount,
       totalExpenses,
       netProfit:               periodNetProfit,
       closingBalance,

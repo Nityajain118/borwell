@@ -190,10 +190,10 @@ export function DashboardOverallAccounting({
               sub={`${totals.laborEntryCount} ${totals.laborEntryCount === 1 ? 'entry' : 'entries'}`}
             />
             <SummaryMetricCard
-              label="Other Expenses"
-              value={formatCurrency(totals.totalOtherExpenses)}
-              valueClass="text-red-500"
-              sub={`Total Exp: ${formatCurrency(totals.totalExpenses)}`}
+              label="Total Cash / Owner Payments"
+              value={formatCurrency(totals.totalCashPayments)}
+              valueClass="text-purple-600 dark:text-purple-400"
+              sub={`${totals.cashPaymentCount} ${totals.cashPaymentCount === 1 ? 'payment' : 'payments'} to vehicle owners`}
             />
             <SummaryMetricCard
               label={hasOpeningBalance ? 'Closing Balance' : 'Net Profit'}
@@ -202,7 +202,7 @@ export function DashboardOverallAccounting({
               sub={
                 hasOpeningBalance
                   ? `B/F ${formatCurrency(openingBalance)} · Period ${formatCurrency(totals.netProfit)}`
-                  : 'Total Job Revenue − All Expenses'
+                  : 'Total Job Revenue − Fuel, Labor & Cash'
               }
             />
           </div>
@@ -420,7 +420,7 @@ export function DashboardOverallAccounting({
                 <th className="text-right px-1 xl:px-1 2xl:px-1.5 py-2 font-medium text-orange-400 leading-[1.15] align-bottom">Owner Share</th>
                 <th className="text-right px-1 xl:px-1 2xl:px-1.5 py-2 font-medium text-teal-600 dark:text-teal-300 leading-[1.15] align-bottom">Fuel Expense</th>
                 <th className="text-right px-1 xl:px-1 2xl:px-1.5 py-2 font-medium text-red-500 leading-[1.15] align-bottom">Labor Expense</th>
-                <th className="text-right px-1 xl:px-1 2xl:px-1.5 py-2 font-medium text-red-500 leading-[1.15] align-bottom">Other Expense</th>
+                <th className="text-right px-1 xl:px-1 2xl:px-1.5 py-2 font-medium text-purple-600 dark:text-purple-400 leading-[1.15] align-bottom">Cash</th>
                 <th className="text-right px-1 xl:px-1 2xl:px-1.5 py-2 font-medium leading-[1.15] align-bottom">Balance</th>
                 <th className="px-0.5 py-2"></th>
               </tr>
@@ -451,7 +451,12 @@ export function DashboardOverallAccounting({
                     onClick={isJobExpandable ? () => setExpandedRowId(isExpanded ? null : row.id) : undefined}
                   >
                     <td className="px-0.5 xl:px-1 py-1.5 text-center text-muted-foreground align-top">{idx + 1}</td>
-                    <td className="px-1 xl:px-1 2xl:px-1.5 py-1.5 text-muted-foreground align-top leading-tight 2xl:whitespace-nowrap">{formatDate(row.date)}</td>
+                    <td className="px-1 xl:px-1 2xl:px-1.5 py-1.5 text-muted-foreground align-top leading-tight 2xl:whitespace-nowrap">
+                      <div>{formatDate(row.date)}</div>
+                      {row.time && (
+                        <div className="text-[9px] text-muted-foreground/80 leading-tight">{row.time}</div>
+                      )}
+                    </td>
                     <td className="px-1 xl:px-1 2xl:px-1.5 py-1.5 align-top break-words">
                       {row.vehicleId ? (
                         <div>
@@ -472,7 +477,7 @@ export function DashboardOverallAccounting({
                             ? 'text-teal-600 dark:text-teal-300'
                             : row.sourceType === 'labor'
                               ? 'text-blue-600 dark:text-blue-400'
-                              : 'text-red-600 dark:text-red-400'
+                              : 'text-purple-600 dark:text-purple-400'
                       }`}>
                         {row.particulars}
                       </div>
@@ -514,8 +519,8 @@ export function DashboardOverallAccounting({
                     <td className="px-1 xl:px-1 2xl:px-1.5 py-1.5 text-right font-semibold text-red-500 whitespace-nowrap align-top">
                       {row.laborExpense != null ? formatCurrency(row.laborExpense) : <span className="text-muted-foreground font-normal">—</span>}
                     </td>
-                    <td className="px-1 xl:px-1 2xl:px-1.5 py-1.5 text-right font-semibold text-red-500 whitespace-nowrap align-top">
-                      {row.otherExpense != null ? formatCurrency(row.otherExpense) : <span className="text-muted-foreground font-normal">—</span>}
+                    <td className="px-1 xl:px-1 2xl:px-1.5 py-1.5 text-right font-semibold text-purple-600 dark:text-purple-400 whitespace-nowrap align-top">
+                      {row.cashPayment != null ? formatCurrency(row.cashPayment) : <span className="text-muted-foreground font-normal">—</span>}
                     </td>
                     <td className={`px-1 xl:px-1 2xl:px-1.5 py-1.5 text-right font-bold whitespace-nowrap align-top ${row.balance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
                       {formatCurrency(row.balance)}
@@ -560,7 +565,7 @@ export function DashboardOverallAccounting({
                 <td className="px-1 xl:px-1 2xl:px-1.5 py-2 text-right text-orange-400 whitespace-nowrap">{formatCurrency(totals.totalOwnerShare)}</td>
                 <td className="px-1 xl:px-1 2xl:px-1.5 py-2 text-right text-teal-600 dark:text-teal-300 whitespace-nowrap">{formatCurrency(totals.totalFuel)}</td>
                 <td className="px-1 xl:px-1 2xl:px-1.5 py-2 text-right text-red-500 whitespace-nowrap">{formatCurrency(totals.totalLaborExpenses)}</td>
-                <td className="px-1 xl:px-1 2xl:px-1.5 py-2 text-right text-red-500 whitespace-nowrap">{formatCurrency(totals.totalOtherExpenses)}</td>
+                <td className="px-1 xl:px-1 2xl:px-1.5 py-2 text-right text-purple-600 dark:text-purple-400 whitespace-nowrap">{formatCurrency(totals.totalCashPayments)}</td>
                 <td className={`px-1 xl:px-1 2xl:px-1.5 py-2 text-right whitespace-nowrap ${closingBalance >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
                   {formatCurrency(closingBalance)}
                 </td>
@@ -579,16 +584,17 @@ export function DashboardOverallAccounting({
             <div><strong>Overall Business Accounting</strong> &nbsp;|&nbsp; Period: {periodLabel}</div>
             <div>Sort: {sortOrder === 'desc' ? 'Newest First' : 'Oldest First'}</div>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px', marginBottom: '14px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '8px', marginBottom: '14px' }}>
             <div style={{ border: '1px solid #ddd', padding: '6px 8px', borderRadius: '4px' }}><div style={{ color: '#666', fontSize: '10px' }}>Job Revenue</div><strong>{formatCurrency(totals.totalJobRevenue)}</strong></div>
             <div style={{ border: '1px solid #ddd', padding: '6px 8px', borderRadius: '4px' }}><div style={{ color: '#666', fontSize: '10px' }}>Co. Share After Cost</div><strong>{formatCurrency(totals.totalCompanyShare)}</strong></div>
-            <div style={{ border: '1px solid #ddd', padding: '6px 8px', borderRadius: '4px' }}><div style={{ color: '#666', fontSize: '10px' }}>Total Expenses</div><strong>{formatCurrency(totals.totalExpenses)}</strong></div>
+            <div style={{ border: '1px solid #ddd', padding: '6px 8px', borderRadius: '4px' }}><div style={{ color: '#666', fontSize: '10px' }}>Fuel &amp; Labor</div><strong>{formatCurrency(totals.totalFuel + totals.totalLaborExpenses)}</strong></div>
+            <div style={{ border: '1px solid #ddd', padding: '6px 8px', borderRadius: '4px' }}><div style={{ color: '#666', fontSize: '10px' }}>Cash / Owner Payments</div><strong>{formatCurrency(totals.totalCashPayments)}</strong></div>
             <div style={{ border: '1px solid #ddd', padding: '6px 8px', borderRadius: '4px' }}><div style={{ color: '#666', fontSize: '10px' }}>{hasOpeningBalance ? 'Closing Balance' : 'Net Profit'}</div><strong>{formatCurrency(hasOpeningBalance ? closingBalance : totals.netProfit)}</strong></div>
           </div>
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '10px' }}>
             <thead>
               <tr style={{ background: '#f3f4f6' }}>
-                {['S.No.','Date','Vehicle','Particulars','Customer / Village','Invoice / Ref','Job Amount','Only Commission','Material / Pipe Share','Co. Share After Cost','Owner Share','Fuel Expense','Labor Expense','Other Expense','Balance'].map(h => (
+                {['S.No.','Date','Vehicle','Particulars','Customer / Village','Invoice / Ref','Job Amount','Only Commission','Material / Pipe Share','Co. Share After Cost','Owner Share','Fuel Expense','Labor Expense','Cash','Balance'].map(h => (
                   <th key={h} style={{ border: '1px solid #ccc', padding: '4px', textAlign: h === 'S.No.' ? 'center' : ['Date','Vehicle','Particulars','Customer / Village','Invoice / Ref'].includes(h) ? 'left' : 'right' }}>{h}</th>
                 ))}
               </tr>
@@ -605,8 +611,8 @@ export function DashboardOverallAccounting({
               {rows.map((r, idx) => (
                 <tr key={r.id}>
                   <td style={{ border: '1px solid #ddd', padding: '4px', textAlign: 'center' }}>{idx + 1}</td>
-                  <td style={{ border: '1px solid #ddd', padding: '4px', whiteSpace: 'nowrap' }}>{formatDate(r.date)}</td>
-                  <td style={{ border: '1px solid #ddd', padding: '4px' }}>{r.vehicleName}</td>
+                  <td style={{ border: '1px solid #ddd', padding: '4px', whiteSpace: 'nowrap' }}>{formatDate(r.date)}{r.time ? ` ${r.time}` : ''}</td>
+                  <td style={{ border: '1px solid #ddd', padding: '4px' }}>{r.vehicleName}{r.vehicleReg ? ` (${r.vehicleReg})` : ''}</td>
                   <td style={{ border: '1px solid #ddd', padding: '4px' }}>{r.particulars}{r.particularsSub ? ` (${r.particularsSub})` : ''}</td>
                   <td style={{ border: '1px solid #ddd', padding: '4px' }}>{r.party}</td>
                   <td style={{ border: '1px solid #ddd', padding: '4px' }}>{r.reference}</td>
@@ -617,7 +623,7 @@ export function DashboardOverallAccounting({
                   <td style={{ border: '1px solid #ddd', padding: '4px', textAlign: 'right' }}>{r.ownerShare != null ? formatCurrency(r.ownerShare) : '—'}</td>
                   <td style={{ border: '1px solid #ddd', padding: '4px', textAlign: 'right' }}>{r.fuelExpense != null ? formatCurrency(r.fuelExpense) : '—'}</td>
                   <td style={{ border: '1px solid #ddd', padding: '4px', textAlign: 'right' }}>{r.laborExpense != null ? formatCurrency(r.laborExpense) : '—'}</td>
-                  <td style={{ border: '1px solid #ddd', padding: '4px', textAlign: 'right' }}>{r.otherExpense != null ? formatCurrency(r.otherExpense) : '—'}</td>
+                  <td style={{ border: '1px solid #ddd', padding: '4px', textAlign: 'right' }}>{r.cashPayment != null ? formatCurrency(r.cashPayment) : '—'}</td>
                   <td style={{ border: '1px solid #ddd', padding: '4px', textAlign: 'right', fontWeight: 'bold' }}>{formatCurrency(r.balance)}</td>
                 </tr>
               ))}
@@ -638,7 +644,7 @@ export function DashboardOverallAccounting({
                 <td style={{ border: '1px solid #ccc', padding: '5px', textAlign: 'right' }}>{formatCurrency(totals.totalOwnerShare)}</td>
                 <td style={{ border: '1px solid #ccc', padding: '5px', textAlign: 'right' }}>{formatCurrency(totals.totalFuel)}</td>
                 <td style={{ border: '1px solid #ccc', padding: '5px', textAlign: 'right' }}>{formatCurrency(totals.totalLaborExpenses)}</td>
-                <td style={{ border: '1px solid #ccc', padding: '5px', textAlign: 'right' }}>{formatCurrency(totals.totalOtherExpenses)}</td>
+                <td style={{ border: '1px solid #ccc', padding: '5px', textAlign: 'right' }}>{formatCurrency(totals.totalCashPayments)}</td>
                 <td style={{ border: '1px solid #ccc', padding: '5px', textAlign: 'right' }}>{formatCurrency(closingBalance)}</td>
               </tr>
             </tbody>
@@ -702,10 +708,10 @@ export function DashboardVehicleSummary({ accounting, isLoading, error, periodLa
           sub={`Co. Share After Cost: ${formatCurrency(grandTotal.companyShare)}`}
         />
         <SummaryMetricCard
-          label="Combined Expenses"
+          label="Combined Outflows"
           value={formatCurrency(grandTotal.totalExpenses)}
           valueClass="text-red-500"
-          sub={`Fuel ${formatCurrency(grandTotal.fuelExpense)} · Labor ${formatCurrency(grandTotal.laborExpense)} · Other ${formatCurrency(grandTotal.otherExpense)}`}
+          sub={`Fuel ${formatCurrency(grandTotal.fuelExpense)} · Labor ${formatCurrency(grandTotal.laborExpense)} · Cash ${formatCurrency(grandTotal.cashPayments)}`}
         />
         <SummaryMetricCard
           label="Combined Net Profit"
@@ -761,7 +767,7 @@ export function DashboardVehicleSummary({ accounting, isLoading, error, periodLa
                 <th className="text-right px-3 py-2.5 font-medium text-green-600 dark:text-green-400 whitespace-nowrap">Co. Share After Cost</th>
                 <th className="text-right px-3 py-2.5 font-medium text-orange-600 dark:text-orange-400 whitespace-nowrap">Fuel Expense</th>
                 <th className="text-right px-3 py-2.5 font-medium text-red-500 whitespace-nowrap">Labor Expense</th>
-                <th className="text-right px-3 py-2.5 font-medium text-red-500 whitespace-nowrap">Other Expense</th>
+                <th className="text-right px-3 py-2.5 font-medium text-purple-600 dark:text-purple-400 whitespace-nowrap">Cash</th>
                 <th className="text-right px-3 py-2.5 font-medium whitespace-nowrap">Net Profit</th>
                 <th className="w-8 px-2 py-2.5" aria-label="Open vehicle" />
               </tr>
@@ -810,7 +816,7 @@ export function DashboardVehicleSummary({ accounting, isLoading, error, periodLa
                     )}
                   </td>
                   <td className="px-3 py-3 text-right font-semibold text-red-500 whitespace-nowrap">{formatCurrency(v.laborExpense)}</td>
-                  <td className="px-3 py-3 text-right font-semibold text-red-500 whitespace-nowrap">{formatCurrency(v.otherExpense)}</td>
+                  <td className="px-3 py-3 text-right font-semibold text-purple-600 dark:text-purple-400 whitespace-nowrap">{formatCurrency(v.cashPayments)}</td>
                   <td className={`px-3 py-3 text-right font-bold whitespace-nowrap ${v.netProfit >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
                     {formatCurrency(v.netProfit)}
                   </td>
@@ -839,7 +845,7 @@ export function DashboardVehicleSummary({ accounting, isLoading, error, periodLa
                   <td className="px-3 py-3 text-right text-muted-foreground whitespace-nowrap">{formatCurrency(generalRow.companyShare)}</td>
                   <td className="px-3 py-3 text-right text-muted-foreground whitespace-nowrap">{formatCurrency(generalRow.fuelExpense)}</td>
                   <td className="px-3 py-3 text-right font-semibold text-red-500 whitespace-nowrap">{formatCurrency(generalRow.laborExpense)}</td>
-                  <td className="px-3 py-3 text-right font-semibold text-red-500 whitespace-nowrap">{formatCurrency(generalRow.otherExpense)}</td>
+                  <td className="px-3 py-3 text-right font-semibold text-purple-600 dark:text-purple-400 whitespace-nowrap">{formatCurrency(generalRow.cashPayments)}</td>
                   <td className={`px-3 py-3 text-right font-bold whitespace-nowrap ${generalRow.netProfit >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
                     {formatCurrency(generalRow.netProfit)}
                   </td>
@@ -855,7 +861,7 @@ export function DashboardVehicleSummary({ accounting, isLoading, error, periodLa
                 <td className={`px-3 py-3 text-right whitespace-nowrap ${grandTotal.companyShare >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>{formatCurrency(grandTotal.companyShare)}</td>
                 <td className="px-3 py-3 text-right text-orange-600 dark:text-orange-400 whitespace-nowrap">{formatCurrency(grandTotal.fuelExpense)}</td>
                 <td className="px-3 py-3 text-right text-red-500 whitespace-nowrap">{formatCurrency(grandTotal.laborExpense)}</td>
-                <td className="px-3 py-3 text-right text-red-500 whitespace-nowrap">{formatCurrency(grandTotal.otherExpense)}</td>
+                <td className="px-3 py-3 text-right text-purple-600 dark:text-purple-400 whitespace-nowrap">{formatCurrency(grandTotal.cashPayments)}</td>
                 <td className={`px-3 py-3 text-right whitespace-nowrap ${grandTotal.netProfit >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500'}`}>
                   {formatCurrency(grandTotal.netProfit)}
                 </td>
@@ -876,7 +882,7 @@ export function DashboardVehicleSummary({ accounting, isLoading, error, periodLa
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '11px' }}>
             <thead>
               <tr style={{ background: '#f3f4f6' }}>
-                {['Vehicle','Jobs','Job Revenue','Co. Share After Cost','Fuel Expense','Labor Expense','Other Expense','Net Profit'].map(h => (
+                {['Vehicle','Jobs','Job Revenue','Co. Share After Cost','Fuel Expense','Labor Expense','Cash','Net Profit'].map(h => (
                   <th key={h} style={{ border: '1px solid #ccc', padding: '6px', textAlign: h === 'Vehicle' ? 'left' : 'right' }}>{h}</th>
                 ))}
               </tr>
@@ -890,7 +896,7 @@ export function DashboardVehicleSummary({ accounting, isLoading, error, periodLa
                   <td style={{ border: '1px solid #ddd', padding: '6px', textAlign: 'right' }}>{formatCurrency(v.companyShare)}</td>
                   <td style={{ border: '1px solid #ddd', padding: '6px', textAlign: 'right' }}>{formatCurrency(v.fuelExpense)}{v.fuelLitres > 0 ? ` (${v.fuelLitres} L)` : ''}</td>
                   <td style={{ border: '1px solid #ddd', padding: '6px', textAlign: 'right' }}>{formatCurrency(v.laborExpense)}</td>
-                  <td style={{ border: '1px solid #ddd', padding: '6px', textAlign: 'right' }}>{formatCurrency(v.otherExpense)}</td>
+                  <td style={{ border: '1px solid #ddd', padding: '6px', textAlign: 'right' }}>{formatCurrency(v.cashPayments)}</td>
                   <td style={{ border: '1px solid #ddd', padding: '6px', textAlign: 'right', fontWeight: 'bold' }}>{formatCurrency(v.netProfit)}</td>
                 </tr>
               ))}
@@ -902,7 +908,7 @@ export function DashboardVehicleSummary({ accounting, isLoading, error, periodLa
                   <td style={{ border: '1px solid #ddd', padding: '6px', textAlign: 'right' }}>{formatCurrency(generalRow.companyShare)}</td>
                   <td style={{ border: '1px solid #ddd', padding: '6px', textAlign: 'right' }}>{formatCurrency(generalRow.fuelExpense)}</td>
                   <td style={{ border: '1px solid #ddd', padding: '6px', textAlign: 'right' }}>{formatCurrency(generalRow.laborExpense)}</td>
-                  <td style={{ border: '1px solid #ddd', padding: '6px', textAlign: 'right' }}>{formatCurrency(generalRow.otherExpense)}</td>
+                  <td style={{ border: '1px solid #ddd', padding: '6px', textAlign: 'right' }}>{formatCurrency(generalRow.cashPayments)}</td>
                   <td style={{ border: '1px solid #ddd', padding: '6px', textAlign: 'right', fontWeight: 'bold' }}>{formatCurrency(generalRow.netProfit)}</td>
                 </tr>
               )}
@@ -913,7 +919,7 @@ export function DashboardVehicleSummary({ accounting, isLoading, error, periodLa
                 <td style={{ border: '1px solid #ccc', padding: '6px', textAlign: 'right' }}>{formatCurrency(grandTotal.companyShare)}</td>
                 <td style={{ border: '1px solid #ccc', padding: '6px', textAlign: 'right' }}>{formatCurrency(grandTotal.fuelExpense)}</td>
                 <td style={{ border: '1px solid #ccc', padding: '6px', textAlign: 'right' }}>{formatCurrency(grandTotal.laborExpense)}</td>
-                <td style={{ border: '1px solid #ccc', padding: '6px', textAlign: 'right' }}>{formatCurrency(grandTotal.otherExpense)}</td>
+                <td style={{ border: '1px solid #ccc', padding: '6px', textAlign: 'right' }}>{formatCurrency(grandTotal.cashPayments)}</td>
                 <td style={{ border: '1px solid #ccc', padding: '6px', textAlign: 'right' }}>{formatCurrency(grandTotal.netProfit)}</td>
               </tr>
             </tbody>
